@@ -1,0 +1,341 @@
+"""NiceGUI desktop management interface for Android Builder."""
+
+import asyncio
+from datetime import datetime
+from pathlib import Path
+
+from nicegui import app, ui
+
+from android_builder import __version__
+from android_builder.config.manager import ConfigManager
+from android_builder.config.models import ProjectEntry
+from android_builder.core.inspector import ProjectInspector
+from android_builder.core.pipeline import BuildPipeline
+
+
+class GuiState:
+    """Manages reactive state for the GUI."""
+
+    def __init__(self) -> None:
+        self.config_manager = ConfigManager()
+        self.active_build_task: asyncio.Task | None = None
+        self.is_building: bool = False
+        self.current_project_path: str = ""
+        self.current_status: str = "Idle"
+        self.log_widget: ui.log | None = None
+        self.progress_widget: ui.linear_progress | None = None
+        self.status_badge: ui.badge | None = None
+        self.link_container: ui.column | None = None
+
+
+@ui.page("/")
+def create_ui() -> None:
+    """Build the NiceGUI layout."""
+    state = GuiState()
+
+    # Apply dark mode and modern styling
+    ui.dark_mode().enable()
+    ui.query("body").style("background-color: #0f172a; font-family: 'Inter', system-ui, sans-serif;")
+
+    # Header Bar
+    with ui.header().classes("bg-slate-900 border-b border-slate-800 px-6 py-4 flex justify-between items-center"):
+        with ui.row().classes("items-center gap-3"):
+            ui.icon("android", size="2rem").classes("text-emerald-400")
+            with ui.column().classes("gap-0"):
+                ui.label("Android Builder").classes("text-xl font-bold text-slate-100")
+                ui.label(f"v{__version__} • Automated EAS Builds & Drive Upload").classes("text-xs text-slate-400")
+
+        with ui.row().classes("items-center gap-2"):
+            ui.button(
+                "Environment Doctor",
+                icon="health_and_safety",
+                on_click=lambda: show_doctor_dialog(state),
+            ).props("flat color=cyan")
+            ui.button(
+                "Global Settings",
+                icon="settings",
+                on_click=lambda: show_settings_dialog(state, refresh_projects),
+            ).props("flat color=slate")
+
+    # Main Container
+    with ui.column().classes("w-full max-w-6xl mx-auto p-6 gap-6"):
+
+        # Add Project Bar
+        with ui.card().classes("w-full bg-slate-800/80 border border-slate-700/80 p-4 rounded-xl shadow-lg"):
+            with ui.row().classes("w-full items-center gap-4"):
+                ui.icon("folder_open", size="1.5rem").classes("text-indigo-400")
+                path_input = (
+                    ui.input(
+                        label="Add Expo Project Directory Path",
+                        placeholder="/home/user/Projects/my-app",
+                    )
+                    .classes("flex-grow")
+                    .props("outlined dense")
+                )
+
+                def add_project_action() -> None:
+                    raw_path = path_input.value.strip()
+                    if not raw_path:
+                        ui.notify("Please enter a project directory path", type="warning")
+                        return
+
+                    target = Path(raw_path).expanduser().resolve()
+                    if not target.is_dir():
+                        ui.notify(f"Directory does not exist: {target}", type="negative")
+                        return
+
+                    inspector = ProjectInspector(target)
+                    meta = inspector.inspect()
+
+                    state.config_manager.add_project(
+                        path=str(target),
+                        name=meta.name,
+                        slug=meta.slug,
+                    )
+                    path_input.value = ""
+                    ui.notify(f"Added '{meta.name or meta.slug}' ({target.name})", type="positive")
+                    refresh_projects()
+
+                ui.button("Add Project", icon="add", on_click=add_project_action).props("color=indigo")
+
+        # Registered Projects List Section
+        with ui.row().classes("w-full justify-between items-center"):
+            ui.label("Registered Projects").classes("text-lg font-semibold text-slate-200")
+            ui.button(icon="refresh", on_click=lambda: refresh_projects()).props("flat dense round")
+
+        projects_container = ui.column().classes("w-full gap-4")
+
+        # Log & Progress Terminal Section (Persistent Card)
+        with ui.card().classes("w-full bg-slate-900 border border-slate-800 p-4 rounded-xl shadow-xl"):
+            with ui.row().classes("w-full justify-between items-center pb-2 border-b border-slate-800"):
+                with ui.row().classes("items-center gap-2"):
+                    ui.icon("terminal", size="1.25rem").classes("text-slate-400")
+                    ui.label("Build Console Output").classes("font-semibold text-slate-300 text-sm")
+                state.status_badge = ui.badge("Idle", color="slate").classes("text-xs px-2 py-1")
+
+            state.progress_widget = ui.linear_progress(value=0.0, show_value=False).classes("w-full my-2")
+            state.progress_widget.visible = False
+
+            state.log_widget = ui.log(max_lines=1000).classes("w-full h-64 bg-black/60 rounded p-3 text-xs font-mono text-emerald-400 overflow-y-auto")
+            state.log_widget.push("Android Builder console ready. Select a project above to start building.")
+
+            state.link_container = ui.column().classes("w-full pt-2")
+
+    def refresh_projects() -> None:
+        """Rerender project cards."""
+        projects_container.clear()
+        config = state.config_manager.load_config()
+
+        if not config.projects:
+            with projects_container:
+                with ui.card().classes("w-full p-8 text-center bg-slate-800/40 border border-slate-700/50 rounded-xl"):
+                    ui.icon("inventory_2", size="3rem").classes("text-slate-600 mx-auto mb-2")
+                    ui.label("No projects added yet.").classes("text-slate-400 text-sm")
+                    ui.label("Enter an Expo project path above to get started.").classes("text-slate-500 text-xs")
+            return
+
+        for proj in config.projects:
+            render_project_card(proj)
+
+    def render_project_card(proj: ProjectEntry) -> None:
+        """Render an individual project card."""
+        with projects_container:
+            with ui.card().classes("w-full bg-slate-800 border border-slate-700 p-4 rounded-xl flex flex-row items-center justify-between shadow-md hover:border-slate-600 transition-colors"):
+                with ui.row().classes("items-center gap-4 flex-grow"):
+                    ui.avatar(icon="smartphone", color="indigo-600", text_color="white").classes("rounded-lg")
+                    with ui.column().classes("gap-0"):
+                        with ui.row().classes("items-center gap-2"):
+                            ui.label(proj.name or proj.slug or Path(proj.path).name).classes("font-bold text-slate-100 text-base")
+                            if proj.slug:
+                                ui.badge(proj.slug, color="slate-700").classes("text-xs")
+                        ui.label(proj.path).classes("text-xs text-slate-400 font-mono")
+                        if proj.last_build:
+                            ui.label(f"Last built: {proj.last_build[:19].replace('T', ' ')}").classes("text-xs text-slate-500")
+
+                with ui.row().classes("items-center gap-2"):
+                    # Build Button
+                    build_btn = ui.button(
+                        "Build & Upload",
+                        icon="play_arrow",
+                        on_click=lambda p=proj: start_build_task(p),
+                    ).props("color=emerald")
+
+                    # Delete Button
+                    def delete_action(path=proj.path) -> None:
+                        state.config_manager.remove_project(path)
+                        ui.notify("Project removed", type="info")
+                        refresh_projects()
+
+                    ui.button(icon="delete", on_click=delete_action).props("flat color=red dense round")
+
+    def start_build_task(project: ProjectEntry) -> None:
+        """Trigger async build pipeline from GUI."""
+        if state.is_building:
+            ui.notify("A build is already in progress!", type="warning")
+            return
+
+        client = ui.context.client
+        state.is_building = True
+        state.current_project_path = project.path
+        if state.status_badge:
+            state.status_badge.set_text("Building")
+            state.status_badge.props("color=amber")
+        if state.progress_widget:
+            state.progress_widget.visible = True
+            state.progress_widget.set_value(0.0)
+        if state.link_container:
+            state.link_container.clear()
+        if state.log_widget:
+            state.log_widget.clear()
+            state.log_widget.push(f"=== Starting build for: {project.name or project.slug} ({project.path}) ===")
+
+        async def run_pipeline_async() -> None:
+            try:
+                pipeline = BuildPipeline(
+                    project_dir=project.path,
+                    config_manager=state.config_manager,
+                    drive_folder_id=project.drive_folder_id,
+                )
+
+                def log_cb(line: str) -> None:
+                    if state.log_widget:
+                        state.log_widget.push(line)
+
+                def status_cb(stage: str, msg: str) -> None:
+                    state.current_status = f"{stage}: {msg}"
+                    if state.status_badge:
+                        if stage == "error":
+                            state.status_badge.set_text("Error")
+                            state.status_badge.props("color=red")
+                        elif stage == "success":
+                            state.status_badge.set_text("Success")
+                            state.status_badge.props("color=emerald")
+                        else:
+                            state.status_badge.set_text(stage.capitalize())
+                            state.status_badge.props("color=blue")
+
+                def progress_cb(percent: float) -> None:
+                    if state.progress_widget:
+                        state.progress_widget.set_value(percent / 100.0)
+
+                result = await pipeline.execute(
+                    status_callback=status_cb,
+                    log_callback=log_cb,
+                    progress_callback=progress_cb,
+                )
+
+                with client:
+                    if result.success:
+                        ui.notify("Build and upload succeeded!", type="positive")
+                        if state.link_container and result.upload_result and result.upload_result.web_view_link:
+                            with state.link_container:
+                                with ui.row().classes("items-center gap-2 p-2 bg-emerald-950/40 border border-emerald-800/60 rounded-lg"):
+                                    ui.icon("cloud_done", color="emerald")
+                                    ui.label(f"Uploaded APK: {result.upload_result.file_name}").classes("text-sm font-semibold text-emerald-300")
+                                    ui.link("Open in Google Drive", result.upload_result.web_view_link, new_tab=True).classes("text-sm text-cyan-400 font-bold underline ml-auto")
+                    else:
+                        ui.notify(f"Build failed: {result.error_message}", type="negative")
+
+            except Exception as e:
+                if state.log_widget:
+                    state.log_widget.push(f"FATAL ERROR: {e}")
+                if state.status_badge:
+                    state.status_badge.set_text("Error")
+                    state.status_badge.props("color=red")
+                with client:
+                    ui.notify(f"Unexpected error: {e}", type="negative")
+            finally:
+                state.is_building = False
+                with client:
+                    refresh_projects()
+
+        asyncio.create_task(run_pipeline_async())
+
+    refresh_projects()
+
+
+def show_doctor_dialog(state: GuiState) -> None:
+    """Show modal with environment diagnostics and setup guidance."""
+    with ui.dialog() as dialog, ui.card().classes("w-full max-w-2xl bg-slate-900 border border-slate-700 p-6 rounded-xl"):
+        with ui.row().classes("w-full justify-between items-center border-b border-slate-800 pb-3"):
+            with ui.row().classes("items-center gap-2"):
+                ui.icon("health_and_safety", size="1.5rem").classes("text-cyan-400")
+                ui.label("Environment Diagnostics").classes("text-lg font-bold text-slate-100")
+            ui.button(icon="close", on_click=dialog.close).props("flat dense round")
+
+        is_valid, errors = state.config_manager.validate_environment()
+        if is_valid:
+            with ui.row().classes("items-center gap-2 text-emerald-400 p-3 bg-emerald-950/30 rounded-lg w-full"):
+                ui.icon("check_circle")
+                auth_desc = "OAuth 2.0 User Token" if state.config_manager.has_oauth_token else ("OAuth 2.0 Client" if state.config_manager.has_oauth_client else "Service Account")
+                ui.label(f"Configuration & Google Drive credentials ({auth_desc}) are valid!").classes("text-sm font-semibold")
+        else:
+            with ui.column().classes("w-full gap-2 p-3 bg-red-950/30 border border-red-800/40 rounded-lg"):
+                with ui.row().classes("items-center gap-2 text-red-400"):
+                    ui.icon("error")
+                    ui.label("Setup Required:").classes("text-sm font-bold")
+                for err in errors:
+                    ui.label(f"• {err}").classes("text-xs text-red-300")
+
+        # Auth Status Overview
+        with ui.column().classes("w-full gap-1 p-3 bg-slate-800/50 rounded-lg border border-slate-700/60"):
+            ui.label("Authentication Methods:").classes("text-xs font-bold text-slate-300")
+            with ui.row().classes("items-center gap-2 text-xs"):
+                ui.icon("key", size="1rem").classes("text-indigo-400")
+                oauth_status = "Authenticated" if state.config_manager.has_oauth_token else ("Client present (run 'ab auth login')" if state.config_manager.has_oauth_client else "Missing")
+                ui.label(f"OAuth 2.0: {oauth_status}").classes("text-slate-300")
+            with ui.row().classes("items-center gap-2 text-xs"):
+                ui.icon("badge", size="1rem").classes("text-cyan-400")
+                sa_status = "Present" if state.config_manager.has_service_account else "Missing"
+                ui.label(f"Service Account: {sa_status}").classes("text-slate-300")
+
+        ui.label("Setup Instructions:").classes("text-sm font-semibold text-slate-300 mt-2")
+        ui.code(state.config_manager.get_setup_guide(), language="text").classes("w-full text-xs")
+
+        with ui.row().classes("w-full justify-end mt-2"):
+            ui.button("Close", on_click=dialog.close).props("flat")
+
+    dialog.open()
+
+
+def show_settings_dialog(state: GuiState, on_save_callback) -> None:
+    """Show modal to edit global settings."""
+    config = state.config_manager.load_config()
+
+    with ui.dialog() as dialog, ui.card().classes("w-full max-w-lg bg-slate-900 border border-slate-700 p-6 rounded-xl"):
+        with ui.row().classes("w-full justify-between items-center border-b border-slate-800 pb-3"):
+            with ui.row().classes("items-center gap-2"):
+                ui.icon("settings", size="1.5rem").classes("text-indigo-400")
+                ui.label("Global Settings").classes("text-lg font-bold text-slate-100")
+            ui.button(icon="close", on_click=dialog.close).props("flat dense round")
+
+        with ui.column().classes("w-full gap-4 my-2"):
+            folder_input = ui.input("Default Google Drive Folder ID", value=config.drive_folder_id).props("outlined dense").classes("w-full")
+            template_input = ui.input("Naming Template", value=config.naming_template).props("outlined dense").classes("w-full")
+
+        with ui.row().classes("w-full justify-end gap-2 mt-4"):
+            ui.button("Cancel", on_click=dialog.close).props("flat")
+
+            def save_settings() -> None:
+                config.drive_folder_id = folder_input.value.strip()
+                config.naming_template = template_input.value.strip() or "{slug}-v{version}.apk"
+                state.config_manager.save_config(config)
+                ui.notify("Settings saved", type="positive")
+                dialog.close()
+                on_save_callback()
+
+            ui.button("Save", on_click=save_settings).props("color=indigo")
+
+    dialog.open()
+
+
+def run_gui(host: str = "127.0.0.1", port: int = 8080, native: bool = False) -> None:
+    """Entrypoint to launch the NiceGUI app."""
+    ui.run(
+        host=host,
+        port=port,
+        native=native,
+        title="Android Builder",
+        reload=False,
+        show=True,
+    )

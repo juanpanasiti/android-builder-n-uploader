@@ -1,0 +1,122 @@
+# Android Builder
+
+Automated tool to build React Native Expo Android applications locally using EAS CLI, rename the resulting `.apk` with project metadata, and upload it directly to a designated Google Drive folder.
+
+Provides both a powerful terminal CLI (`android-builder` / `ab`) and a desktop NiceGUI window (`ab gui`).
+
+---
+
+## Features
+
+- **Automated Local EAS Builds**: Triggers `npx eas-cli build --platform android --profile preview --local` with real-time output streaming.
+- **Smart Project Inspection**: Extracts `expo.slug` and `expo.version` from `app.json` with interactive fallback prompts if missing.
+- **Automatic Artifact Renaming**: Renames the generated APK to `<slug>-v<version>.apk` (e.g. `baby-care-v1.3.0.apk`).
+- **Google Drive Upload**: Headless upload to your target Google Drive folder using a Google Cloud Service Account.
+- **Unified Dual Interface**:
+  - **CLI**: Run `android-builder build` (or alias `ab`) directly in any Expo project root.
+  - **NiceGUI Desktop UI**: Run `android-builder gui` to manage multiple projects, trigger builds with 1 click, and view live build logs.
+- **Pre-flight Doctor & Config Validation**: Checks all dependencies, credentials, and API access with helpful setup guidance if missing.
+
+---
+
+## Installation
+
+Install globally using `uv`:
+
+```bash
+uv tool install .
+```
+
+Or run directly without permanent installation:
+
+```bash
+uvx --from . android-builder --help
+```
+
+---
+
+## Configuration & Credentials Setup
+
+Android Builder stores global configuration and credentials under `~/.android-builder/`.
+
+### 1. Place Service Account JSON Key
+Create a Service Account in your Google Cloud Project with the **Google Drive API** enabled. Download the JSON key file and place it at:
+
+```
+~/.android-builder/service_account.json
+```
+
+### 2. Create `config.toml`
+Create `~/.android-builder/config.toml` with your Google Drive Folder ID:
+
+```toml
+# ~/.android-builder/config.toml
+drive_folder_id = "1a2b3c4d5e6f7g8h9i0j_YOUR_FOLDER_ID"
+naming_template = "{slug}-v{version}.apk"
+```
+
+### 3. Share Google Drive Folder
+In Google Drive, right-click your target folder, click **Share**, and grant **Editor** access to the Service Account's `client_email` address (found inside your `service_account.json`).
+
+---
+
+## Usage
+
+### 1. Check Environment & Configuration (`doctor`)
+
+```bash
+android-builder doctor
+# or
+ab doctor
+```
+
+### 2. Build & Upload from Terminal (`build`)
+
+Inside any Expo project root directory:
+
+```bash
+cd /path/to/my-expo-app
+ab build
+```
+
+Or specifying the project path and custom profile:
+
+```bash
+ab build /path/to/my-expo-app --profile preview
+```
+
+### 3. Launch Desktop GUI Window (`gui`)
+
+```bash
+android-builder gui
+# or
+ab gui
+```
+
+The GUI allows you to:
+- Add and manage multiple Expo project paths.
+- Click **Build & Upload** to execute the pipeline with real-time log streaming.
+- Open the resulting Google Drive file link directly in your browser.
+- Configure global settings and test environment health.
+
+---
+
+## CLI Reference
+
+```
+Usage: android-builder [OPTIONS] COMMAND [ARGS]...
+
+Commands:
+  build    Build local Android APK with EAS, rename, and upload to Drive.
+  doctor   Check configuration files, Service Account, and system tools.
+  gui      Launch the NiceGUI desktop window.
+
+Options:
+  -v, --version  Show version and exit.
+  --help         Show this message and exit.
+```
+
+---
+
+## License
+MIT
