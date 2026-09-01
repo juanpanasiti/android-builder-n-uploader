@@ -92,28 +92,38 @@ android-builder gui
 # or
 ab gui
 ```
+By default, `ab gui` opens in a **native desktop window** (GTK / WebKit). To open in your default web browser instead, run:
+```bash
+ab gui --browser
+```
 
-The GUI allows you to:
-- Add and manage multiple Expo project paths.
-- Click **Build & Upload** to execute the pipeline with real-time log streaming.
-- Open the resulting Google Drive file link directly in your browser.
-- Configure global settings and test environment health.
+### 4. Install Desktop Shortcut (`install-desktop`)
+
+To add Android Builder to your system application launcher (GNOME, KDE, app menus, dock):
+
+```bash
+ab install-desktop
+```
+
+This creates a desktop entry at `~/.local/share/applications/android-builder.desktop` and installs the official high-resolution application icon. You can also install or update the shortcut from the **Desktop Shortcut** button directly inside the GUI header bar.
 
 ---
 
 ## CLI Reference
 
 ```
-Usage: android-builder [OPTIONS] COMMAND [ARGS]...
+Usage: ab [OPTIONS] COMMAND [ARGS]...
 
 Commands:
-  build    Build local Android APK with EAS, rename, and upload to Drive.
-  doctor   Check configuration files, Service Account, and system tools.
-  gui      Launch the NiceGUI desktop window.
+  build            Build local Android APK with EAS, rename, and upload to Drive.
+  doctor           Check configuration files, OAuth & Service Account credentials.
+  gui              Launch the native desktop UI (or web UI with --browser).
+  auth             Manage Google Drive authentication (OAuth 2.0 user login).
+  install-desktop  Install system desktop shortcut (.desktop) and application icon.
 
 Options:
-  -v, --version  Show version and exit.
-  --help         Show this message and exit.
+  -v, --version    Show version and exit.
+  --help           Show this message and exit.
 ```
 
 ---

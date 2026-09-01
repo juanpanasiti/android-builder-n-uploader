@@ -235,15 +235,16 @@ def doctor() -> None:
         table.add_row("Service Account Key", str(config_mgr.credentials_file), "[dim]Optional (Shared Drives)[/dim]")
 
     # 6. Node / npx
-    npx_path = shutil.which("npx")
-    if not npx_path:
-        nvm_dir = Path.home() / ".nvm" / "versions" / "node"
-        if nvm_dir.is_dir():
-            for node_version_dir in sorted(nvm_dir.glob("*"), reverse=True):
-                candidate = node_version_dir / "bin" / "npx"
-                if candidate.is_file():
-                    npx_path = str(candidate)
-                    break
+    from android_builder.core.env import get_execution_env, resolve_executable
+
+    exec_env = get_execution_env()
+    node_path = resolve_executable("node", exec_env)
+    npx_path = resolve_executable("npx", exec_env)
+
+    if node_path:
+        table.add_row("Node.js Runtime", node_path, "[green]✔ Installed[/green]")
+    else:
+        table.add_row("Node.js Runtime", "node in PATH", "[red]✖ Missing[/red]")
 
     if npx_path:
         table.add_row("Node npx Tool", npx_path, "[green]✔ Installed[/green]")
@@ -254,7 +255,7 @@ def doctor() -> None:
     eas_installed = False
     try:
         npx_cmd = npx_path or "npx"
-        res = subprocess.run([npx_cmd, "-y", "eas-cli", "--version"], capture_output=True, text=True, timeout=10)
+        res = subprocess.run([npx_cmd, "-y", "eas-cli", "--version"], capture_output=True, text=True, timeout=15, env=exec_env)
         if res.returncode == 0:
             eas_installed = True
             table.add_row("EAS CLI (via npx)", f"Version {res.stdout.strip()}", "[green]✔ Ready[/green]")
@@ -335,16 +336,38 @@ def auth_status() -> None:
     )
 
 
+@app.command("install-desktop")
+def install_desktop() -> None:
+    """Install system desktop shortcut (.desktop) and application icon."""
+    from android_builder.core.desktop import install_desktop_entry
+
+    res = install_desktop_entry()
+    console.print(
+        Panel(
+            f"• [bold]Desktop Entry:[/bold] [green]{res['desktop_file']}[/green]\n"
+            f"• [bold]App Icon:[/bold]      [green]{res['icon_file']}[/green]\n"
+            f"• [bold]Exec Command:[/bold]  [cyan]{res['exec_cmd']}[/cyan]\n"
+            f"• [bold]Desktop DB:[/bold]    {'[green]Updated[/green]' if res['database_updated'] else '[yellow]Not updated[/yellow]'}",
+            title="[bold green]✓ Desktop Launcher Installed[/bold green]",
+            border_style="green",
+        )
+    )
+    console.print("[dim]Android Builder is now available in your application launcher and start menu.[/dim]")
+
+
 @app.command()
 def gui(
     host: str = typer.Option("127.0.0.1", "--host", "-h", help="Host address for UI"),
     port: int = typer.Option(8080, "--port", "-p", help="Port for UI"),
-    native: bool = typer.Option(False, "--native", help="Open in native desktop window"),
+    native: bool = typer.Option(True, "--native/--browser", help="Open in native desktop window (default) or web browser"),
 ) -> None:
-    """Launch the NiceGUI desktop window."""
+    """Launch the Android Builder GUI application."""
     from android_builder.gui.app import run_gui
 
-    console.print(f"[bold cyan]Launching Android Builder UI on http://{host}:{port}...[/bold cyan]")
+    if native:
+        console.print("[bold cyan]Launching Android Builder native desktop window...[/bold cyan]")
+    else:
+        console.print(f"[bold cyan]Launching Android Builder web UI on http://{host}:{port}...[/bold cyan]")
     run_gui(host=host, port=port, native=native)
 
 

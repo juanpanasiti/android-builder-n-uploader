@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from pathlib import Path
 import shutil
 
+from android_builder.core.env import get_execution_env, resolve_executable
+
 
 @dataclass
 class BuildResult:
@@ -29,18 +31,11 @@ class EasBuildRunner:
         self.project_dir = Path(project_dir).expanduser().resolve()
         self.profile = profile
         self.platform = platform
+        self.env = get_execution_env()
 
     def build_command(self) -> list[str]:
         """Construct the EAS build command, locating npx if needed."""
-        npx_bin = "npx"
-        if not shutil.which("npx"):
-            nvm_dir = Path.home() / ".nvm" / "versions" / "node"
-            if nvm_dir.is_dir():
-                for node_ver in sorted(nvm_dir.glob("*"), reverse=True):
-                    candidate = node_ver / "bin" / "npx"
-                    if candidate.is_file():
-                        npx_bin = str(candidate)
-                        break
+        npx_bin = resolve_executable("npx", self.env) or "npx"
 
         return [
             npx_bin,
@@ -73,6 +68,7 @@ class EasBuildRunner:
             process = await asyncio.create_subprocess_exec(
                 *cmd,
                 cwd=str(self.project_dir),
+                env=self.env,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.STDOUT,
             )

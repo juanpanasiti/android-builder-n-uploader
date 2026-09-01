@@ -2,13 +2,27 @@
 
 import asyncio
 from datetime import datetime
+import os
 from pathlib import Path
+import sys
+
+# Ensure system PyGObject / GTK / WebKit bindings are discoverable on Linux
+if sys.platform.startswith("linux"):
+    for dist_dir in [
+        "/usr/lib/python3/dist-packages",
+        f"/usr/lib/python{sys.version_info.major}.{sys.version_info.minor}/dist-packages",
+        f"/usr/lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages",
+    ]:
+        if os.path.isdir(dist_dir) and dist_dir not in sys.path:
+            import site
+            site.addsitedir(dist_dir)
 
 from nicegui import app, ui
 
 from android_builder import __version__
 from android_builder.config.manager import ConfigManager
 from android_builder.config.models import ProjectEntry
+from android_builder.core.desktop import install_desktop_entry
 from android_builder.core.inspector import ProjectInspector
 from android_builder.core.pipeline import BuildPipeline
 
@@ -46,6 +60,15 @@ def create_ui() -> None:
                 ui.label(f"v{__version__} • Automated EAS Builds & Drive Upload").classes("text-xs text-slate-400")
 
         with ui.row().classes("items-center gap-2"):
+            def on_install_desktop() -> None:
+                res = install_desktop_entry()
+                ui.notify(f"Desktop launcher installed to {res['desktop_file']}", type="positive")
+
+            ui.button(
+                "Desktop Shortcut",
+                icon="desktop_windows",
+                on_click=on_install_desktop,
+            ).props("flat color=purple")
             ui.button(
                 "Environment Doctor",
                 icon="health_and_safety",
@@ -198,25 +221,37 @@ def create_ui() -> None:
                 )
 
                 def log_cb(line: str) -> None:
-                    if state.log_widget:
-                        state.log_widget.push(line)
+                    try:
+                        with client:
+                            if state.log_widget:
+                                state.log_widget.push(line)
+                    except Exception:
+                        pass
 
                 def status_cb(stage: str, msg: str) -> None:
-                    state.current_status = f"{stage}: {msg}"
-                    if state.status_badge:
-                        if stage == "error":
-                            state.status_badge.set_text("Error")
-                            state.status_badge.props("color=red")
-                        elif stage == "success":
-                            state.status_badge.set_text("Success")
-                            state.status_badge.props("color=emerald")
-                        else:
-                            state.status_badge.set_text(stage.capitalize())
-                            state.status_badge.props("color=blue")
+                    try:
+                        state.current_status = f"{stage}: {msg}"
+                        with client:
+                            if state.status_badge:
+                                if stage == "error":
+                                    state.status_badge.set_text("Error")
+                                    state.status_badge.props("color=red")
+                                elif stage == "success":
+                                    state.status_badge.set_text("Success")
+                                    state.status_badge.props("color=emerald")
+                                else:
+                                    state.status_badge.set_text(stage.capitalize())
+                                    state.status_badge.props("color=blue")
+                    except Exception:
+                        pass
 
                 def progress_cb(percent: float) -> None:
-                    if state.progress_widget:
-                        state.progress_widget.set_value(percent / 100.0)
+                    try:
+                        with client:
+                            if state.progress_widget:
+                                state.progress_widget.set_value(percent / 100.0)
+                    except Exception:
+                        pass
 
                 result = await pipeline.execute(
                     status_callback=status_cb,
@@ -224,30 +259,39 @@ def create_ui() -> None:
                     progress_callback=progress_cb,
                 )
 
-                with client:
-                    if result.success:
-                        ui.notify("Build and upload succeeded!", type="positive")
-                        if state.link_container and result.upload_result and result.upload_result.web_view_link:
-                            with state.link_container:
-                                with ui.row().classes("items-center gap-2 p-2 bg-emerald-950/40 border border-emerald-800/60 rounded-lg"):
-                                    ui.icon("cloud_done", color="emerald")
-                                    ui.label(f"Uploaded APK: {result.upload_result.file_name}").classes("text-sm font-semibold text-emerald-300")
-                                    ui.link("Open in Google Drive", result.upload_result.web_view_link, new_tab=True).classes("text-sm text-cyan-400 font-bold underline ml-auto")
-                    else:
-                        ui.notify(f"Build failed: {result.error_message}", type="negative")
+                try:
+                    with client:
+                        if result.success:
+                            ui.notify("Build and upload succeeded!", type="positive")
+                            if state.link_container and result.upload_result and result.upload_result.web_view_link:
+                                with state.link_container:
+                                    with ui.row().classes("items-center gap-2 p-2 bg-emerald-950/40 border border-emerald-800/60 rounded-lg"):
+                                        ui.icon("cloud_done", color="emerald")
+                                        ui.label(f"Uploaded APK: {result.upload_result.file_name}").classes("text-sm font-semibold text-emerald-300")
+                                        ui.link("Open in Google Drive", result.upload_result.web_view_link, new_tab=True).classes("text-sm text-cyan-400 font-bold underline ml-auto")
+                        else:
+                            ui.notify(f"Build failed: {result.error_message}", type="negative")
+                except Exception:
+                    pass
 
             except Exception as e:
-                if state.log_widget:
-                    state.log_widget.push(f"FATAL ERROR: {e}")
-                if state.status_badge:
-                    state.status_badge.set_text("Error")
-                    state.status_badge.props("color=red")
-                with client:
-                    ui.notify(f"Unexpected error: {e}", type="negative")
+                try:
+                    with client:
+                        if state.log_widget:
+                            state.log_widget.push(f"FATAL ERROR: {e}")
+                        if state.status_badge:
+                            state.status_badge.set_text("Error")
+                            state.status_badge.props("color=red")
+                        ui.notify(f"Unexpected error: {e}", type="negative")
+                except Exception:
+                    pass
             finally:
                 state.is_building = False
-                with client:
-                    refresh_projects()
+                try:
+                    with client:
+                        refresh_projects()
+                except Exception:
+                    pass
 
         asyncio.create_task(run_pipeline_async())
 
@@ -329,12 +373,18 @@ def show_settings_dialog(state: GuiState, on_save_callback) -> None:
     dialog.open()
 
 
-def run_gui(host: str = "127.0.0.1", port: int = 8080, native: bool = False) -> None:
+def run_gui(
+    host: str = "127.0.0.1",
+    port: int = 8080,
+    native: bool = True,
+    window_size: tuple[int, int] = (1200, 800),
+) -> None:
     """Entrypoint to launch the NiceGUI app."""
     ui.run(
         host=host,
         port=port,
         native=native,
+        window_size=window_size,
         title="Android Builder",
         reload=False,
         show=True,
