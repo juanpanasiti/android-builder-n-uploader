@@ -24,7 +24,8 @@ from android_builder.config.manager import ConfigManager
 from android_builder.config.models import ProjectEntry
 from android_builder.core.desktop import install_desktop_entry
 from android_builder.core.inspector import ProjectInspector
-from android_builder.core.pipeline import BuildPipeline
+from android_builder.core.pipeline import PipelineResult
+from android_builder.core.queue import BuildQueueManager, ProjectState
 
 
 class GuiState:
@@ -32,8 +33,7 @@ class GuiState:
 
     def __init__(self) -> None:
         self.config_manager = ConfigManager()
-        self.active_build_task: asyncio.Task | None = None
-        self.is_building: bool = False
+        self.queue_manager = BuildQueueManager(self.config_manager)
         self.current_project_path: str = ""
         self.current_status: str = "Idle"
         self.log_widget: ui.log | None = None
@@ -46,6 +46,7 @@ class GuiState:
 def create_ui() -> None:
     """Build the NiceGUI layout."""
     state = GuiState()
+    client = ui.context.client
 
     # Apply dark mode and modern styling
     ui.dark_mode().enable()
@@ -123,7 +124,11 @@ def create_ui() -> None:
 
         # Registered Projects List Section
         with ui.row().classes("w-full justify-between items-center"):
-            ui.label("Registered Projects").classes("text-lg font-semibold text-slate-200")
+            with ui.row().classes("items-center gap-2"):
+                ui.label("Registered Projects").classes("text-lg font-semibold text-slate-200")
+                queue_count = len(state.queue_manager.queue)
+                if queue_count > 0:
+                    ui.badge(f"{queue_count} in queue", color="amber-700").classes("text-xs")
             ui.button(icon="refresh", on_click=lambda: refresh_projects()).props("flat dense round")
 
         projects_container = ui.column().classes("w-full gap-4")
@@ -144,6 +149,16 @@ def create_ui() -> None:
 
             state.link_container = ui.column().classes("w-full pt-2")
 
+    def safe_ui_update() -> None:
+        """Trigger UI refresh safely within client context."""
+        try:
+            with client:
+                refresh_projects()
+        except Exception:
+            pass
+
+    state.queue_manager.add_listener(safe_ui_update)
+
     def refresh_projects() -> None:
         """Rerender project cards."""
         projects_container.clear()
@@ -161,139 +176,180 @@ def create_ui() -> None:
             render_project_card(proj)
 
     def render_project_card(proj: ProjectEntry) -> None:
-        """Render an individual project card."""
+        """Render an individual project card with app icon, reactive status, and adaptive controls."""
+        norm_path = state.queue_manager.normalize_path(proj.path)
+        proj_state = state.queue_manager.get_state(norm_path)
+        queue_pos = state.queue_manager.get_queue_position(norm_path)
+        is_busy = state.queue_manager.is_busy(norm_path)
+
+        inspector = ProjectInspector(proj.path)
+        icon_data_uri = inspector.get_icon_data_uri()
+
         with projects_container:
             with ui.card().classes("w-full bg-slate-800 border border-slate-700 p-4 rounded-xl flex flex-row items-center justify-between shadow-md hover:border-slate-600 transition-colors"):
                 with ui.row().classes("items-center gap-4 flex-grow"):
-                    ui.avatar(icon="smartphone", color="indigo-600", text_color="white").classes("rounded-lg")
-                    with ui.column().classes("gap-0"):
+                    # App Icon or fallback Avatar
+                    if icon_data_uri:
+                        ui.image(icon_data_uri).classes("w-12 h-12 rounded-xl object-cover bg-slate-900 border border-slate-700 shadow-sm")
+                    else:
+                        ui.avatar(icon="smartphone", color="indigo-600", text_color="white").classes("rounded-xl w-12 h-12")
+
+                    with ui.column().classes("gap-1"):
                         with ui.row().classes("items-center gap-2"):
                             ui.label(proj.name or proj.slug or Path(proj.path).name).classes("font-bold text-slate-100 text-base")
                             if proj.slug:
                                 ui.badge(proj.slug, color="slate-700").classes("text-xs")
+
+                            # Per-project status badge
+                            if proj_state == ProjectState.QUEUED:
+                                ui.badge(f"En cola #{queue_pos}", color="amber-700").classes("text-xs font-semibold")
+                            elif proj_state == ProjectState.BUILDING:
+                                ui.badge("Compilando (EAS)...", color="blue-600").classes("text-xs font-semibold animate-pulse")
+                            elif proj_state == ProjectState.UPLOADING:
+                                ui.badge("Subiendo a Drive...", color="cyan-600").classes("text-xs font-semibold animate-pulse")
+                            elif proj_state == ProjectState.SUCCESS:
+                                ui.badge("Éxito", color="emerald-700").classes("text-xs")
+                            elif proj_state == ProjectState.ERROR:
+                                ui.badge("Error", color="red-700").classes("text-xs")
+                            elif proj_state == ProjectState.CANCELLED:
+                                ui.badge("Cancelado", color="slate-600").classes("text-xs")
+
                         ui.label(proj.path).classes("text-xs text-slate-400 font-mono")
                         if proj.last_build:
                             ui.label(f"Last built: {proj.last_build[:19].replace('T', ' ')}").classes("text-xs text-slate-500")
 
                 with ui.row().classes("items-center gap-2"):
-                    # Build Button
-                    build_btn = ui.button(
-                        "Build & Upload",
-                        icon="play_arrow",
-                        on_click=lambda p=proj: start_build_task(p),
-                    ).props("color=emerald")
+                    # Adaptive Action Buttons
+                    if proj_state == ProjectState.QUEUED:
+                        def cancel_queue_action(p=proj) -> None:
+                            state.queue_manager.cancel(p.path)
+                            ui.notify(f"Removed '{p.name or p.slug}' from queue", type="info")
+                            refresh_projects()
 
-                    # Delete Button
+                        ui.button("Cancelar Cola", icon="close", on_click=cancel_queue_action).props("color=amber outline")
+
+                    elif proj_state in (ProjectState.BUILDING, ProjectState.UPLOADING):
+                        def cancel_build_action(p=proj) -> None:
+                            state.queue_manager.cancel(p.path)
+                            ui.notify(f"Cancelling build for '{p.name or p.slug}'...", type="warning")
+                            refresh_projects()
+
+                        ui.button("Cancelar Build", icon="stop", on_click=cancel_build_action).props("color=red")
+
+                    else:
+                        def enqueue_build_action(p=proj) -> None:
+                            start_or_queue_build(p)
+
+                        ui.button("Build & Upload", icon="play_arrow", on_click=enqueue_build_action).props("color=emerald")
+
+                    # Delete Button (disabled when busy)
                     def delete_action(path=proj.path) -> None:
                         state.config_manager.remove_project(path)
                         ui.notify("Project removed", type="info")
                         refresh_projects()
 
-                    ui.button(icon="delete", on_click=delete_action).props("flat color=red dense round")
+                    del_btn = ui.button(icon="delete", on_click=delete_action).props("flat color=red dense round")
+                    if is_busy:
+                        del_btn.disable()
 
-    def start_build_task(project: ProjectEntry) -> None:
-        """Trigger async build pipeline from GUI."""
-        if state.is_building:
-            ui.notify("A build is already in progress!", type="warning")
-            return
+    def start_or_queue_build(project: ProjectEntry) -> None:
+        """Enqueue project for building and connect live callbacks."""
+        norm_path = state.queue_manager.normalize_path(project.path)
 
-        client = ui.context.client
-        state.is_building = True
-        state.current_project_path = project.path
-        if state.status_badge:
-            state.status_badge.set_text("Building")
-            state.status_badge.props("color=amber")
-        if state.progress_widget:
-            state.progress_widget.visible = True
-            state.progress_widget.set_value(0.0)
-        if state.link_container:
-            state.link_container.clear()
-        if state.log_widget:
-            state.log_widget.clear()
-            state.log_widget.push(f"=== Starting build for: {project.name or project.slug} ({project.path}) ===")
-
-        async def run_pipeline_async() -> None:
+        def log_cb(line: str) -> None:
             try:
-                pipeline = BuildPipeline(
-                    project_dir=project.path,
-                    config_manager=state.config_manager,
-                    drive_folder_id=project.drive_folder_id,
-                )
+                with client:
+                    if state.log_widget:
+                        state.log_widget.push(line)
+            except Exception:
+                pass
 
-                def log_cb(line: str) -> None:
-                    try:
-                        with client:
-                            if state.log_widget:
-                                state.log_widget.push(line)
-                    except Exception:
-                        pass
-
-                def status_cb(stage: str, msg: str) -> None:
-                    try:
-                        state.current_status = f"{stage}: {msg}"
-                        with client:
-                            if state.status_badge:
-                                if stage == "error":
-                                    state.status_badge.set_text("Error")
-                                    state.status_badge.props("color=red")
-                                elif stage == "success":
-                                    state.status_badge.set_text("Success")
-                                    state.status_badge.props("color=emerald")
-                                else:
-                                    state.status_badge.set_text(stage.capitalize())
-                                    state.status_badge.props("color=blue")
-                    except Exception:
-                        pass
-
-                def progress_cb(percent: float) -> None:
-                    try:
-                        with client:
-                            if state.progress_widget:
-                                state.progress_widget.set_value(percent / 100.0)
-                    except Exception:
-                        pass
-
-                result = await pipeline.execute(
-                    status_callback=status_cb,
-                    log_callback=log_cb,
-                    progress_callback=progress_cb,
-                )
-
-                try:
-                    with client:
-                        if result.success:
-                            ui.notify("Build and upload succeeded!", type="positive")
-                            if state.link_container and result.upload_result and result.upload_result.web_view_link:
-                                with state.link_container:
-                                    with ui.row().classes("items-center gap-2 p-2 bg-emerald-950/40 border border-emerald-800/60 rounded-lg"):
-                                        ui.icon("cloud_done", color="emerald")
-                                        ui.label(f"Uploaded APK: {result.upload_result.file_name}").classes("text-sm font-semibold text-emerald-300")
-                                        ui.link("Open in Google Drive", result.upload_result.web_view_link, new_tab=True).classes("text-sm text-cyan-400 font-bold underline ml-auto")
-                        else:
-                            ui.notify(f"Build failed: {result.error_message}", type="negative")
-                except Exception:
-                    pass
-
-            except Exception as e:
-                try:
-                    with client:
-                        if state.log_widget:
-                            state.log_widget.push(f"FATAL ERROR: {e}")
-                        if state.status_badge:
+        def status_cb(job_state: ProjectState, msg: str) -> None:
+            try:
+                with client:
+                    state.current_status = f"{job_state.value}: {msg}"
+                    if state.status_badge:
+                        if job_state == ProjectState.ERROR:
                             state.status_badge.set_text("Error")
                             state.status_badge.props("color=red")
-                        ui.notify(f"Unexpected error: {e}", type="negative")
-                except Exception:
-                    pass
-            finally:
-                state.is_building = False
-                try:
-                    with client:
-                        refresh_projects()
-                except Exception:
-                    pass
+                        elif job_state == ProjectState.SUCCESS:
+                            state.status_badge.set_text("Success")
+                            state.status_badge.props("color=emerald")
+                        elif job_state == ProjectState.CANCELLED:
+                            state.status_badge.set_text("Cancelled")
+                            state.status_badge.props("color=slate")
+                        elif job_state == ProjectState.UPLOADING:
+                            state.status_badge.set_text("Uploading")
+                            state.status_badge.props("color=cyan")
+                        elif job_state == ProjectState.BUILDING:
+                            state.status_badge.set_text("Building")
+                            state.status_badge.props("color=blue")
+                        else:
+                            state.status_badge.set_text(job_state.value.capitalize())
+                            state.status_badge.props("color=amber")
+            except Exception:
+                pass
 
-        asyncio.create_task(run_pipeline_async())
+        def progress_cb(percent: float) -> None:
+            try:
+                with client:
+                    if state.progress_widget:
+                        state.progress_widget.visible = True
+                        state.progress_widget.set_value(percent / 100.0)
+            except Exception:
+                pass
+
+        def completion_cb(result: PipelineResult) -> None:
+            try:
+                with client:
+                    if result.cancelled:
+                        ui.notify(f"Build cancelled for '{project.name or project.slug}'", type="info")
+                    elif result.success:
+                        ui.notify(f"Build succeeded for '{project.name or project.slug}'!", type="positive")
+                        if state.link_container and result.upload_result and result.upload_result.web_view_link:
+                            with state.link_container:
+                                with ui.row().classes("items-center gap-2 p-2 bg-emerald-950/40 border border-emerald-800/60 rounded-lg"):
+                                    ui.icon("cloud_done", color="emerald")
+                                    ui.label(f"Uploaded APK: {result.upload_result.file_name}").classes("text-sm font-semibold text-emerald-300")
+                                    ui.link("Open in Google Drive", result.upload_result.web_view_link, new_tab=True).classes("text-sm text-cyan-400 font-bold underline ml-auto")
+                    else:
+                        ui.notify(f"Build failed for '{project.name or project.slug}': {result.error_message}", type="negative")
+            except Exception:
+                pass
+
+        # Clear log if worker was idle
+        if not state.queue_manager.active_job:
+            if state.log_widget:
+                state.log_widget.clear()
+                state.log_widget.push(f"=== Starting build for: {project.name or project.slug} ({project.path}) ===")
+            if state.link_container:
+                state.link_container.clear()
+            if state.progress_widget:
+                state.progress_widget.visible = True
+                state.progress_widget.set_value(0.0)
+
+        job = state.queue_manager.enqueue(
+            project_path=norm_path,
+            project_name=project.name,
+            project_slug=project.slug,
+            drive_folder_id=project.drive_folder_id,
+            log_callback=log_cb,
+            status_callback=status_cb,
+            progress_callback=progress_cb,
+            completion_callback=completion_cb,
+        )
+
+        if job is None:
+            ui.notify(f"Project '{project.name or project.slug}' is already queued or building", type="warning")
+            return
+
+        queue_pos = state.queue_manager.get_queue_position(norm_path)
+        if queue_pos and queue_pos > 0:
+            ui.notify(f"Enqueued '{project.name or project.slug}' (Position #{queue_pos})", type="info")
+        else:
+            ui.notify(f"Starting build for '{project.name or project.slug}'...", type="info")
+
+        refresh_projects()
 
     refresh_projects()
 

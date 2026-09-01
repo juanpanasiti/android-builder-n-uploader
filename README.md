@@ -9,12 +9,15 @@ Provides both a powerful terminal CLI (`android-builder` / `ab`) and a desktop N
 ## Features
 
 - **Automated Local EAS Builds**: Triggers `npx eas-cli build --platform android --profile preview --local` with real-time output streaming.
-- **Smart Project Inspection**: Extracts `expo.slug` and `expo.version` from `app.json` with interactive fallback prompts if missing.
+- **Smart Project Inspection & App Icons**: Extracts `expo.slug`, `expo.version`, and resolves app icons from `app.json` or project assets (`assets/icon.png`, `assets/adaptive-icon.png`).
+- **Sequential Build Queue (FIFO)**: Queue multiple projects with a safe concurrency limit of 1 to prevent CPU and RAM exhaustion.
+- **Per-Project Status & Adaptive Controls**: Real-time project card indicators (`En cola #X`, `Compilando (EAS)...`, `Subiendo a Drive...`, `Éxito`, `Error`, `Cancelado`) with state-aware action buttons (`Build & Upload`, `Cancelar Cola`, `Cancelar Build`).
+- **Clean Subprocess Cancellation**: Cancel queued or running builds safely, terminating the entire EAS/Node/Gradle process group without leaving orphaned background processes.
 - **Automatic Artifact Renaming**: Renames the generated APK to `<slug>-v<version>.apk` (e.g. `baby-care-v1.3.0.apk`).
-- **Google Drive Upload**: Headless upload to your target Google Drive folder using a Google Cloud Service Account.
+- **Google Drive Upload**: Headless upload to your target Google Drive folder using OAuth 2.0 or Google Cloud Service Accounts.
 - **Unified Dual Interface**:
   - **CLI**: Run `android-builder build` (or alias `ab`) directly in any Expo project root.
-  - **NiceGUI Desktop UI**: Run `android-builder gui` to manage multiple projects, trigger builds with 1 click, and view live build logs.
+  - **NiceGUI Desktop UI**: Run `android-builder gui` to manage multiple projects, queue builds, cancel tasks, and stream live build logs.
 - **Pre-flight Doctor & Config Validation**: Checks all dependencies, credentials, and API access with helpful setup guidance if missing.
 
 ---
@@ -39,11 +42,16 @@ uvx --from . android-builder --help
 
 Android Builder stores global configuration and credentials under `~/.android-builder/`.
 
-### 1. Place Service Account JSON Key
+### 1. Place Service Account JSON Key (or OAuth 2.0 Login)
 Create a Service Account in your Google Cloud Project with the **Google Drive API** enabled. Download the JSON key file and place it at:
 
 ```
 ~/.android-builder/service_account.json
+```
+
+Or authenticate with your Google account using OAuth 2.0:
+```bash
+ab auth login
 ```
 
 ### 2. Create `config.toml`
@@ -56,7 +64,7 @@ naming_template = "{slug}-v{version}.apk"
 ```
 
 ### 3. Share Google Drive Folder
-In Google Drive, right-click your target folder, click **Share**, and grant **Editor** access to the Service Account's `client_email` address (found inside your `service_account.json`).
+If using a Service Account, in Google Drive right-click your target folder, click **Share**, and grant **Editor** access to the Service Account's `client_email` address.
 
 ---
 

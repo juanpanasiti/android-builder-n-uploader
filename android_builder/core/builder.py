@@ -3,8 +3,10 @@
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
+import os
 from pathlib import Path
-import shutil
+import signal
+import sys
 
 from android_builder.core.env import get_execution_env, resolve_executable
 
@@ -17,6 +19,7 @@ class BuildResult:
     exit_code: int
     command: list[str]
     error_message: str | None = None
+    cancelled: bool = False
 
 
 class EasBuildRunner:
@@ -32,6 +35,8 @@ class EasBuildRunner:
         self.profile = profile
         self.platform = platform
         self.env = get_execution_env()
+        self._process: asyncio.subprocess.Process | None = None
+        self._aborted: bool = False
 
     def build_command(self) -> list[str]:
         """Construct the EAS build command, locating npx if needed."""
@@ -49,6 +54,22 @@ class EasBuildRunner:
             "--local",
         ]
 
+    def abort(self) -> None:
+        """Terminate the active EAS build process group."""
+        self._aborted = True
+        if self._process is not None and self._process.returncode is None:
+            pid = self._process.pid
+            try:
+                if sys.platform != "win32":
+                    pgid = os.getpgid(pid)
+                    os.killpg(pgid, signal.SIGTERM)
+                else:
+                    self._process.terminate()
+            except Exception:
+                try:
+                    self._process.kill()
+                except Exception:
+                    pass
 
     async def run(
         self,
@@ -56,6 +77,7 @@ class EasBuildRunner:
     ) -> BuildResult:
         """Execute EAS build subprocess and stream lines to log_callback."""
         cmd = self.build_command()
+        self._aborted = False
 
         def emit(line: str) -> None:
             if log_callback is not None:
@@ -64,24 +86,42 @@ class EasBuildRunner:
         emit(f"Starting EAS build: {' '.join(cmd)}")
         emit(f"Working Directory: {self.project_dir}")
 
+        kwargs: dict = {
+            "cwd": str(self.project_dir),
+            "env": self.env,
+            "stdout": asyncio.subprocess.PIPE,
+            "stderr": asyncio.subprocess.STDOUT,
+        }
+        if sys.platform != "win32":
+            kwargs["preexec_fn"] = os.setsid
+
         try:
-            process = await asyncio.create_subprocess_exec(
+            self._process = await asyncio.create_subprocess_exec(
                 *cmd,
-                cwd=str(self.project_dir),
-                env=self.env,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.STDOUT,
+                **kwargs,
             )
 
-            if process.stdout is not None:
+            if self._process.stdout is not None:
                 while True:
-                    line_bytes = await process.stdout.readline()
+                    if self._aborted:
+                        break
+                    line_bytes = await self._process.stdout.readline()
                     if not line_bytes:
                         break
                     line_str = line_bytes.decode("utf-8", errors="replace").rstrip()
                     emit(line_str)
 
-            exit_code = await process.wait()
+            if self._aborted:
+                emit("Build cancelled by user.")
+                return BuildResult(
+                    success=False,
+                    exit_code=-1,
+                    command=cmd,
+                    error_message="Build cancelled by user",
+                    cancelled=True,
+                )
+
+            exit_code = await self._process.wait()
             success = (exit_code == 0)
 
             if not success:
@@ -92,11 +132,32 @@ class EasBuildRunner:
             emit("EAS build completed successfully.")
             return BuildResult(success=True, exit_code=0, command=cmd)
 
+        except asyncio.CancelledError:
+            self.abort()
+            emit("Build cancelled.")
+            return BuildResult(
+                success=False,
+                exit_code=-1,
+                command=cmd,
+                error_message="Build cancelled",
+                cancelled=True,
+            )
         except FileNotFoundError as e:
             err_msg = f"Command execution failed (executable not found): {e}"
             emit(f"ERROR: {err_msg}")
             return BuildResult(success=False, exit_code=127, command=cmd, error_message=err_msg)
         except Exception as e:
+            if self._aborted:
+                emit("Build process terminated.")
+                return BuildResult(
+                    success=False,
+                    exit_code=-1,
+                    command=cmd,
+                    error_message="Build cancelled by user",
+                    cancelled=True,
+                )
             err_msg = f"Unexpected build error: {e}"
             emit(f"ERROR: {err_msg}")
             return BuildResult(success=False, exit_code=1, command=cmd, error_message=err_msg)
+        finally:
+            self._process = None
