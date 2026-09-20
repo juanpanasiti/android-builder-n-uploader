@@ -177,17 +177,19 @@ def create_ui() -> None:
 
     async def run_native_upload(native_proj: NativeProjectMetadata, artifact: NativeVariantArtifact) -> None:
         """Upload a native Android APK artifact directly to Google Drive."""
-        if state.log_widget:
-            state.log_widget.clear()
-            state.log_widget.push(f"=== Starting upload for native project: {native_proj.name} ({artifact.variant_name}) ===")
-        if state.link_container:
-            state.link_container.clear()
-        if state.progress_widget:
-            state.progress_widget.visible = True
-            state.progress_widget.set_value(0.0)
-        if state.status_badge:
-            state.status_badge.set_text("Uploading")
-            state.status_badge.props("color=cyan")
+        with client:
+            if state.log_widget:
+                state.log_widget.clear()
+                state.log_widget.push(f"=== Starting upload for native project: {native_proj.name} ({artifact.variant_name}) ===")
+            if state.link_container:
+                state.link_container.clear()
+            if state.progress_widget:
+                state.progress_widget.visible = True
+                state.progress_widget.set_value(0.0)
+            if state.status_badge:
+                state.status_badge.set_text("Uploading")
+                state.status_badge.props("color=cyan")
+            ui.notify(f"Starting upload for '{artifact.target_drive_name}'...", type="info")
 
         def log_cb(line: str) -> None:
             try:
@@ -224,7 +226,6 @@ def create_ui() -> None:
                 pass
 
         runner = NativeUploadRunner(config_manager=state.config_manager)
-        ui.notify(f"Starting upload for '{artifact.target_drive_name}'...", type="info")
 
         result = await runner.upload(
             artifact=artifact,
@@ -233,16 +234,17 @@ def create_ui() -> None:
             progress_callback=progress_cb,
         )
 
-        if result.success:
-            ui.notify(f"Uploaded '{artifact.target_drive_name}' successfully!", type="positive")
-            if state.link_container and result.upload_result and result.upload_result.web_view_link:
-                with state.link_container:
-                    with ui.row().classes("items-center gap-2 p-2 bg-emerald-950/40 border border-emerald-800/60 rounded-lg"):
-                        ui.icon("cloud_done", color="emerald")
-                        ui.label(f"Uploaded APK: {result.upload_result.file_name}").classes("text-sm font-semibold text-emerald-300")
-                        ui.link("Open in Google Drive", result.upload_result.web_view_link, new_tab=True).classes("text-sm text-cyan-400 font-bold underline ml-auto")
-        else:
-            ui.notify(f"Upload failed: {result.error_message}", type="negative")
+        with client:
+            if result.success:
+                ui.notify(f"Uploaded '{artifact.target_drive_name}' successfully!", type="positive")
+                if state.link_container and result.upload_result and result.upload_result.web_view_link:
+                    with state.link_container:
+                        with ui.row().classes("items-center gap-2 p-2 bg-emerald-950/40 border border-emerald-800/60 rounded-lg"):
+                            ui.icon("cloud_done", color="emerald")
+                            ui.label(f"Uploaded APK: {result.upload_result.file_name}").classes("text-sm font-semibold text-emerald-300")
+                            ui.link("Open in Google Drive", result.upload_result.web_view_link, new_tab=True).classes("text-sm text-cyan-400 font-bold underline ml-auto")
+            else:
+                ui.notify(f"Upload failed: {result.error_message}", type="negative")
 
     def render_native_project_card(native_proj: NativeProjectMetadata) -> None:
         """Render card for a pure native Android project."""
@@ -277,9 +279,6 @@ def create_ui() -> None:
                 with ui.row().classes("items-center gap-2"):
                     if native_proj.variants:
                         for variant in native_proj.variants:
-                            def on_click_upload(p=native_proj, v=variant) -> None:
-                                asyncio.create_task(run_native_upload(p, v))
-
                             if variant.is_signed:
                                 label = f"Subir {variant.variant_name.capitalize()} (Signed, v{variant.version_name})"
                                 btn_props = "color=emerald"
@@ -290,7 +289,7 @@ def create_ui() -> None:
                             ui.button(
                                 label,
                                 icon="cloud_upload",
-                                on_click=on_click_upload,
+                                on_click=lambda p=native_proj, v=variant: run_native_upload(p, v),
                             ).props(btn_props)
                     else:
                         ui.badge("Sin APK generado en app/", color="slate-700").classes("text-xs px-2 py-1")
