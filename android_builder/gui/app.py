@@ -8,14 +8,25 @@ import sys
 
 # Ensure system PyGObject / GTK / WebKit bindings are discoverable on Linux
 if sys.platform.startswith("linux"):
-    for dist_dir in [
-        "/usr/lib/python3/dist-packages",
+    candidates: list[str] = [
         f"/usr/lib/python{sys.version_info.major}.{sys.version_info.minor}/dist-packages",
         f"/usr/lib/python{sys.version_info.major}.{sys.version_info.minor}/site-packages",
-    ]:
+    ]
+    # On Debian/Ubuntu, /usr/lib/python3/dist-packages houses compiled .so for system Python (e.g. 3.12).
+    # Only include it when running on a matching Python minor version to avoid C-extension ABI crashes.
+    generic_dist = "/usr/lib/python3/dist-packages"
+    if os.path.isdir(generic_dist):
+        py_tag = f"cpython-{sys.version_info.major}{sys.version_info.minor}"
+        gi_dir = Path(generic_dist) / "gi"
+        if not gi_dir.exists() or any(py_tag in f.name for f in gi_dir.glob("_gi*.so")):
+            candidates.append(generic_dist)
+
+    for dist_dir in candidates:
         if os.path.isdir(dist_dir) and dist_dir not in sys.path:
             import site
+
             site.addsitedir(dist_dir)
+
 
 from nicegui import app, ui
 

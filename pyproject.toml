@@ -3,7 +3,7 @@ name = "android-builder"
 version = "0.3.0"
 description = "Automated local EAS Android builds, artifact renaming, and Google Drive upload"
 readme = "README.md"
-requires-python = ">=3.12"
+requires-python = ">=3.12, <3.13"
 dependencies = [
     "typer>=0.15.0",
     "rich>=13.9.0",
