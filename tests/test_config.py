@@ -76,3 +76,32 @@ def test_validate_environment_complete_oauth(tmp_path: Path) -> None:
     valid, errors = cm.validate_environment()
     assert valid is True
     assert len(errors) == 0
+
+
+def test_android_projects_dir_default_and_persistence(tmp_path: Path) -> None:
+    cm = ConfigManager(tmp_path)
+    assert cm.load_config().android_projects_dir == ""
+    assert cm.get_android_projects_dir() is None
+
+    projects_dir = tmp_path / "AndroidProjects"
+    projects_dir.mkdir()
+
+    cm.set_android_projects_dir(projects_dir)
+    assert cm.load_config().android_projects_dir == str(projects_dir.resolve())
+    assert cm.get_android_projects_dir() == projects_dir.resolve()
+
+
+def test_validate_environment_with_invalid_android_projects_dir(tmp_path: Path) -> None:
+    cm = ConfigManager(tmp_path)
+    cm.ensure_config_dir()
+    cm.oauth_token_file.write_text('{"token": "xyz"}')
+    cm.save_config(
+        AppConfig(
+            drive_folder_id="valid_folder_id",
+            android_projects_dir=str(tmp_path / "does_not_exist"),
+        )
+    )
+
+    valid, errors = cm.validate_environment()
+    assert valid is False
+    assert any("Configured Android projects directory does not exist" in e for e in errors)

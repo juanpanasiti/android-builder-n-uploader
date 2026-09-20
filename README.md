@@ -1,6 +1,6 @@
 # Android Builder
 
-Automated tool to build React Native Expo Android applications locally using EAS CLI, rename the resulting `.apk` with project metadata, and upload it directly to a designated Google Drive folder.
+Automated tool to build React Native Expo Android applications locally using EAS CLI, manage and scan pure native Android Studio / Gradle projects, rename resulting APKs with project metadata, and upload artifacts directly to Google Drive.
 
 Provides both a powerful terminal CLI (`android-builder` / `ab`) and a desktop NiceGUI window (`ab gui`).
 
@@ -8,16 +8,20 @@ Provides both a powerful terminal CLI (`android-builder` / `ab`) and a desktop N
 
 ## Features
 
-- **Automated Local EAS Builds**: Triggers `npx eas-cli build --platform android --profile preview --local` with real-time output streaming.
-- **Smart Project Inspection & App Icons**: Extracts `expo.slug`, `expo.version`, and resolves app icons from `app.json` or project assets (`assets/icon.png`, `assets/adaptive-icon.png`).
+- **Automated Local EAS Builds**: Triggers `npx eas-cli build --platform android --profile preview --local` with real-time output streaming for Expo projects.
+- **Native Android Project Support**: Automatically scans a configured root directory (e.g. `~/AndroidStudioProjects`) for pure Android Gradle projects (`build.gradle`, `settings.gradle`, `gradlew`, `app/`).
+- **Pre-Built APK & Metadata Detection**: Discovers compiled APKs and parses Android Gradle Plugin `output-metadata.json` files (`app/<variant>/` and `app/build/outputs/apk/<variant>/`).
+- **Direct Drive Upload Without Local Renaming**: Uploads pre-built native APKs as `{appName}-v{versionName}-{variantName}.apk` to Google Drive while keeping original files on disk completely untouched.
+- **Smart Project Inspection & App Icons**:
+  - Expo: Extracts `expo.slug`, `expo.version`, and resolves icons from `app.json` or project assets.
+  - Native Android: Extracts launcher icons from `app/src/main/res/mipmap-xxxhdpi/ic_launcher.webp` (with multi-density fallbacks) and renders them in the UI.
 - **Sequential Build Queue (FIFO)**: Queue multiple projects with a safe concurrency limit of 1 to prevent CPU and RAM exhaustion.
-- **Per-Project Status & Adaptive Controls**: Real-time project card indicators (`En cola #X`, `Compilando (EAS)...`, `Subiendo a Drive...`, `Éxito`, `Error`, `Cancelado`) with state-aware action buttons (`Build & Upload`, `Cancelar Cola`, `Cancelar Build`).
+- **Per-Project Status & Adaptive Controls**: Real-time project card indicators and action buttons (Expo: `Build & Upload`, Native Android: `Subir Debug`, `Subir Release`).
 - **Clean Subprocess Cancellation**: Cancel queued or running builds safely, terminating the entire EAS/Node/Gradle process group without leaving orphaned background processes.
-- **Automatic Artifact Renaming**: Renames the generated APK to `<slug>-v<version>.apk` (e.g. `baby-care-v1.3.0.apk`).
 - **Google Drive Upload**: Headless upload to your target Google Drive folder using OAuth 2.0 or Google Cloud Service Accounts.
 - **Unified Dual Interface**:
-  - **CLI**: Run `android-builder build` (or alias `ab`) directly in any Expo project root.
-  - **NiceGUI Desktop UI**: Run `android-builder gui` to manage multiple projects, queue builds, cancel tasks, and stream live build logs.
+  - **CLI**: Run `android-builder build` (or alias `ab`) directly in any project root.
+  - **NiceGUI Desktop UI**: Run `android-builder gui` to manage multiple projects, queue builds, upload native APKs, and stream live build logs.
 - **Pre-flight Doctor & Config Validation**: Checks all dependencies, credentials, and API access with helpful setup guidance if missing.
 
 ---
@@ -61,6 +65,7 @@ Create `~/.android-builder/config.toml` with your Google Drive Folder ID:
 # ~/.android-builder/config.toml
 drive_folder_id = "1a2b3c4d5e6f7g8h9i0j_YOUR_FOLDER_ID"
 naming_template = "{slug}-v{version}.apk"
+android_projects_dir = "/home/user/AndroidStudioProjects"
 ```
 
 ### 3. Share Google Drive Folder

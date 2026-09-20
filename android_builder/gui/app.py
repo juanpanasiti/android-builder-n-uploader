@@ -24,7 +24,12 @@ from android_builder.config.manager import ConfigManager
 from android_builder.config.models import ProjectEntry
 from android_builder.core.desktop import install_desktop_entry
 from android_builder.core.inspector import ProjectInspector
-from android_builder.core.pipeline import PipelineResult
+from android_builder.core.native_inspector import (
+    NativeProjectInspector,
+    NativeProjectMetadata,
+    NativeVariantArtifact,
+)
+from android_builder.core.pipeline import NativeUploadRunner, PipelineResult
 from android_builder.core.queue import BuildQueueManager, ProjectState
 
 
@@ -159,21 +164,148 @@ def create_ui() -> None:
 
     state.queue_manager.add_listener(safe_ui_update)
 
+    async def run_native_upload(native_proj: NativeProjectMetadata, artifact: NativeVariantArtifact) -> None:
+        """Upload a native Android APK artifact directly to Google Drive."""
+        if state.log_widget:
+            state.log_widget.clear()
+            state.log_widget.push(f"=== Starting upload for native project: {native_proj.name} ({artifact.variant_name}) ===")
+        if state.link_container:
+            state.link_container.clear()
+        if state.progress_widget:
+            state.progress_widget.visible = True
+            state.progress_widget.set_value(0.0)
+        if state.status_badge:
+            state.status_badge.set_text("Uploading")
+            state.status_badge.props("color=cyan")
+
+        def log_cb(line: str) -> None:
+            try:
+                with client:
+                    if state.log_widget:
+                        state.log_widget.push(line)
+            except Exception:
+                pass
+
+        def status_cb(stage: str, msg: str) -> None:
+            try:
+                with client:
+                    state.current_status = f"{stage}: {msg}"
+                    if state.status_badge:
+                        if stage == "error":
+                            state.status_badge.set_text("Error")
+                            state.status_badge.props("color=red")
+                        elif stage == "success":
+                            state.status_badge.set_text("Success")
+                            state.status_badge.props("color=emerald")
+                        elif stage == "uploading":
+                            state.status_badge.set_text("Uploading")
+                            state.status_badge.props("color=cyan")
+            except Exception:
+                pass
+
+        def progress_cb(percent: float) -> None:
+            try:
+                with client:
+                    if state.progress_widget:
+                        state.progress_widget.visible = True
+                        state.progress_widget.set_value(percent / 100.0)
+            except Exception:
+                pass
+
+        runner = NativeUploadRunner(config_manager=state.config_manager)
+        ui.notify(f"Starting upload for '{artifact.target_drive_name}'...", type="info")
+
+        result = await runner.upload(
+            artifact=artifact,
+            status_callback=status_cb,
+            log_callback=log_cb,
+            progress_callback=progress_cb,
+        )
+
+        if result.success:
+            ui.notify(f"Uploaded '{artifact.target_drive_name}' successfully!", type="positive")
+            if state.link_container and result.upload_result and result.upload_result.web_view_link:
+                with state.link_container:
+                    with ui.row().classes("items-center gap-2 p-2 bg-emerald-950/40 border border-emerald-800/60 rounded-lg"):
+                        ui.icon("cloud_done", color="emerald")
+                        ui.label(f"Uploaded APK: {result.upload_result.file_name}").classes("text-sm font-semibold text-emerald-300")
+                        ui.link("Open in Google Drive", result.upload_result.web_view_link, new_tab=True).classes("text-sm text-cyan-400 font-bold underline ml-auto")
+        else:
+            ui.notify(f"Upload failed: {result.error_message}", type="negative")
+
+    def render_native_project_card(native_proj: NativeProjectMetadata) -> None:
+        """Render card for a pure native Android project."""
+        with projects_container:
+            with ui.card().classes(
+                "w-full bg-slate-800 border border-slate-700 p-4 rounded-xl flex flex-row items-center justify-between shadow-md hover:border-slate-600 transition-colors"
+            ):
+                with ui.row().classes("items-center gap-4 flex-grow"):
+                    # App Icon or fallback Avatar
+                    if native_proj.icon_data_uri:
+                        ui.image(native_proj.icon_data_uri).classes(
+                            "w-12 h-12 rounded-xl object-cover bg-slate-900 border border-slate-700 shadow-sm"
+                        )
+                    else:
+                        ui.avatar(icon="android", color="teal-600", text_color="white").classes(
+                            "rounded-xl w-12 h-12"
+                        )
+
+                    with ui.column().classes("gap-1"):
+                        with ui.row().classes("items-center gap-2"):
+                            ui.label(native_proj.name).classes("font-bold text-slate-100 text-base")
+                            ui.badge("Android Native", color="teal-700").classes("text-xs font-semibold")
+
+                        ui.label(str(native_proj.project_dir)).classes("text-xs text-slate-400 font-mono")
+                        if native_proj.variants:
+                            variant_summary = ", ".join(
+                                f"{v.variant_name}{' (Signed)' if v.is_signed else ''} (v{v.version_name})"
+                                for v in native_proj.variants
+                            )
+                            ui.label(f"Detected APKs: {variant_summary}").classes("text-xs text-slate-400")
+
+                with ui.row().classes("items-center gap-2"):
+                    if native_proj.variants:
+                        for variant in native_proj.variants:
+                            def on_click_upload(p=native_proj, v=variant) -> None:
+                                asyncio.create_task(run_native_upload(p, v))
+
+                            if variant.is_signed:
+                                label = f"Subir {variant.variant_name.capitalize()} (Signed, v{variant.version_name})"
+                                btn_props = "color=emerald"
+                            else:
+                                label = f"Subir {variant.variant_name.capitalize()} (v{variant.version_name})"
+                                btn_props = "color=teal"
+
+                            ui.button(
+                                label,
+                                icon="cloud_upload",
+                                on_click=on_click_upload,
+                            ).props(btn_props)
+                    else:
+                        ui.badge("Sin APK generado en app/", color="slate-700").classes("text-xs px-2 py-1")
+
     def refresh_projects() -> None:
         """Rerender project cards."""
         projects_container.clear()
         config = state.config_manager.load_config()
 
-        if not config.projects:
+        native_projects: list[NativeProjectMetadata] = []
+        if config.android_projects_dir.strip():
+            native_projects = NativeProjectInspector.scan_directory(config.android_projects_dir)
+
+        if not config.projects and not native_projects:
             with projects_container:
                 with ui.card().classes("w-full p-8 text-center bg-slate-800/40 border border-slate-700/50 rounded-xl"):
                     ui.icon("inventory_2", size="3rem").classes("text-slate-600 mx-auto mb-2")
-                    ui.label("No projects added yet.").classes("text-slate-400 text-sm")
-                    ui.label("Enter an Expo project path above to get started.").classes("text-slate-500 text-xs")
+                    ui.label("No projects found.").classes("text-slate-400 text-sm")
+                    ui.label("Add an Expo project path above, or configure the Native Android Projects directory in Global Settings.").classes("text-slate-500 text-xs")
             return
 
         for proj in config.projects:
             render_project_card(proj)
+
+        for native_proj in native_projects:
+            render_native_project_card(native_proj)
 
     def render_project_card(proj: ProjectEntry) -> None:
         """Render an individual project card with app icon, reactive status, and adaptive controls."""
@@ -412,6 +544,7 @@ def show_settings_dialog(state: GuiState, on_save_callback) -> None:
         with ui.column().classes("w-full gap-4 my-2"):
             folder_input = ui.input("Default Google Drive Folder ID", value=config.drive_folder_id).props("outlined dense").classes("w-full")
             template_input = ui.input("Naming Template", value=config.naming_template).props("outlined dense").classes("w-full")
+            android_dir_input = ui.input("Native Android Projects Directory", value=config.android_projects_dir, placeholder="/home/user/AndroidStudioProjects").props("outlined dense").classes("w-full")
 
         with ui.row().classes("w-full justify-end gap-2 mt-4"):
             ui.button("Cancel", on_click=dialog.close).props("flat")
@@ -419,6 +552,7 @@ def show_settings_dialog(state: GuiState, on_save_callback) -> None:
             def save_settings() -> None:
                 config.drive_folder_id = folder_input.value.strip()
                 config.naming_template = template_input.value.strip() or "{slug}-v{version}.apk"
+                config.android_projects_dir = android_dir_input.value.strip()
                 state.config_manager.save_config(config)
                 ui.notify("Settings saved", type="positive")
                 dialog.close()

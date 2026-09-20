@@ -112,6 +112,24 @@ class ConfigManager:
             return True
         return False
 
+    def set_android_projects_dir(self, directory: str | Path) -> None:
+        """Set or update the native Android projects root directory."""
+        config = self.load_config()
+        clean_dir = str(Path(directory).expanduser().resolve()) if str(directory).strip() else ""
+        config.android_projects_dir = clean_dir
+        self.save_config(config)
+
+    def get_android_projects_dir(self) -> Path | None:
+        """Return the resolved Path of android_projects_dir if set and exists."""
+        config = self.load_config()
+        raw = config.android_projects_dir.strip()
+        if not raw:
+            return None
+        p = Path(raw).expanduser().resolve()
+        if p.is_dir():
+            return p
+        return None
+
     def validate_environment(self, project_drive_folder_id: str | None = None) -> tuple[bool, list[str]]:
         """Check if all required configuration and credential files are present.
 
@@ -142,6 +160,10 @@ class ConfigManager:
                     f"Google Drive folder ID is not configured in '{self.config_file}'.\n"
                     f"  -> Please set 'drive_folder_id = \"<YOUR_GOOGLE_DRIVE_FOLDER_ID>\"' in '{self.config_file}'."
                 )
+            if config.android_projects_dir.strip():
+                proj_dir = Path(config.android_projects_dir).expanduser().resolve()
+                if not proj_dir.is_dir():
+                    errors.append(f"Configured Android projects directory does not exist: '{proj_dir}'")
 
         return len(errors) == 0, errors
 

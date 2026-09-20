@@ -250,3 +250,133 @@ class BuildPipeline:
                 error_message="Build cancelled by user",
                 duration_seconds=time.time() - start_time,
             )
+
+
+class NativeUploadRunner:
+    """Directly uploads pre-built native Android APK artifacts to Google Drive without renaming local files."""
+
+    def __init__(
+        self,
+        config_manager: ConfigManager | None = None,
+        drive_folder_id: str | None = None,
+    ) -> None:
+        self.config_manager = config_manager or ConfigManager()
+        self.drive_folder_id = drive_folder_id
+        self._cancelled: bool = False
+
+    def abort(self) -> None:
+        """Abort active upload execution."""
+        self._cancelled = True
+
+    async def upload(
+        self,
+        artifact,
+        status_callback: Callable[[str, str], None] | None = None,
+        log_callback: Callable[[str], None] | None = None,
+        progress_callback: Callable[[float], None] | None = None,
+    ) -> PipelineResult:
+        """Upload a NativeVariantArtifact to Google Drive with target_name."""
+        start_time = time.time()
+        self._cancelled = False
+
+        def set_status(stage: str, message: str) -> None:
+            if status_callback is not None:
+                status_callback(stage, message)
+
+        def emit_log(line: str) -> None:
+            if log_callback is not None:
+                log_callback(line)
+
+        try:
+            if self._cancelled:
+                return PipelineResult(success=False, cancelled=True, error_message="Upload cancelled by user")
+
+            set_status("validating", "Validating configuration and credentials...")
+            emit_log("=== Step 1: Validating Google Drive Configuration ===")
+
+            is_valid, errors = self.config_manager.validate_environment(self.drive_folder_id)
+            if not is_valid:
+                error_details = "\n".join(errors)
+                emit_log(f"Configuration Validation Failed:\n{error_details}")
+                set_status("error", "Configuration validation failed")
+                return PipelineResult(
+                    success=False,
+                    error_message=f"Configuration validation failed:\n{error_details}",
+                    duration_seconds=time.time() - start_time,
+                )
+
+            if artifact.apk_path is None or not Path(artifact.apk_path).is_file():
+                err_msg = f"APK file not found on disk: {artifact.output_file}"
+                emit_log(f"ERROR: {err_msg}")
+                set_status("error", err_msg)
+                return PipelineResult(
+                    success=False,
+                    error_message=err_msg,
+                    duration_seconds=time.time() - start_time,
+                )
+
+            config = self.config_manager.load_config()
+            effective_folder_id = self.drive_folder_id or config.drive_folder_id
+
+            target_drive_name = artifact.target_drive_name or artifact.output_file or Path(artifact.apk_path).name
+            set_status("uploading", f"Uploading {artifact.variant_name} APK to Google Drive...")
+            emit_log("\n=== Step 2: Uploading APK to Google Drive ===")
+            emit_log(f"App Name:          {artifact.app_name}")
+            emit_log(f"Variant:           {artifact.variant_name}")
+            emit_log(f"Version:           {artifact.version_name}")
+            emit_log(f"Local Source File: {artifact.apk_path}")
+            emit_log(f"Drive Target Name: {target_drive_name}")
+
+            uploader = GoogleDriveUploader(
+                folder_id=effective_folder_id,
+                credentials_file=self.config_manager.credentials_file,
+                oauth_client_file=self.config_manager.oauth_client_file,
+                oauth_token_file=self.config_manager.oauth_token_file,
+            )
+
+            upload_result = await asyncio.to_thread(
+                uploader.upload_apk,
+                apk_path=artifact.apk_path,
+                target_name=target_drive_name,
+                progress_callback=progress_callback,
+                log_callback=emit_log,
+            )
+
+            total_duration = time.time() - start_time
+            set_status("success", f"Upload complete in {total_duration:.1f}s!")
+            emit_log(f"\n Artifact uploaded successfully in {total_duration:.1f}s")
+            if upload_result.web_view_link:
+                emit_log(f" Download / View Link: {upload_result.web_view_link}")
+
+            return PipelineResult(
+                success=True,
+                upload_result=upload_result,
+                duration_seconds=total_duration,
+            )
+
+        except asyncio.CancelledError:
+            self.abort()
+            set_status("cancelled", "Upload cancelled by user")
+            return PipelineResult(
+                success=False,
+                cancelled=True,
+                error_message="Upload cancelled by user",
+                duration_seconds=time.time() - start_time,
+            )
+        except Exception as e:
+            if self._cancelled:
+                set_status("cancelled", "Upload cancelled")
+                return PipelineResult(
+                    success=False,
+                    cancelled=True,
+                    error_message="Upload cancelled",
+                    duration_seconds=time.time() - start_time,
+                )
+            err_msg = f"Failed to upload APK to Google Drive: {e}"
+            emit_log(f"ERROR: {err_msg}")
+            set_status("error", err_msg)
+            return PipelineResult(
+                success=False,
+                error_message=err_msg,
+                duration_seconds=time.time() - start_time,
+            )
