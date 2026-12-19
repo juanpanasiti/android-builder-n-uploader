@@ -3,7 +3,7 @@
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 import pytest
-from android_builder.core.uploader import GoogleDriveUploader, UploadResult
+from android_builder.core.uploader import FOLDER_MIMETYPE, GoogleDriveUploader, UploadResult
 
 
 def test_uploader_init_missing_credentials(tmp_path: Path) -> None:
@@ -85,3 +85,109 @@ def test_upload_apk_success_service_account(mock_build, mock_creds, tmp_path: Pa
     assert result.web_view_link == "https://drive.google.com/file/d/999/view"
     assert 50.0 in progress_calls
     assert 100.0 in progress_calls
+    create_kwargs = mock_service.files().create.call_args.kwargs
+    assert create_kwargs["body"]["parents"] == ["folder_abc"]
+    assert mock_service.files().list.called is False
+
+
+def test_get_or_create_folder_reuses_existing() -> None:
+    mock_service = MagicMock()
+    mock_service.files().list().execute.return_value = {
+        "files": [{"id": "existing_sub_1", "name": "Baby Care"}]
+    }
+    uploader = GoogleDriveUploader(folder_id="root_folder")
+    logs: list[str] = []
+
+    folder_id = uploader.get_or_create_folder(mock_service, "Baby Care", log_callback=logs.append)
+
+    assert folder_id == "existing_sub_1"
+    mock_service.files().create.assert_not_called()
+    list_kwargs = mock_service.files().list.call_args.kwargs
+    assert list_kwargs["supportsAllDrives"] is True
+    assert list_kwargs["includeItemsFromAllDrives"] is True
+    assert list_kwargs["orderBy"] == "createdTime"
+    assert "trashed = false" in list_kwargs["q"]
+    assert f"mimeType = '{FOLDER_MIMETYPE}'" in list_kwargs["q"]
+    assert "'root_folder' in parents" in list_kwargs["q"]
+    assert "name = 'Baby Care'" in list_kwargs["q"]
+    assert any("existing" in msg.lower() for msg in logs)
+
+
+def test_get_or_create_folder_creates_when_missing() -> None:
+    mock_service = MagicMock()
+    mock_service.files().list().execute.return_value = {"files": []}
+    mock_service.files().create().execute.return_value = {"id": "new_sub_2", "name": "galicare"}
+    uploader = GoogleDriveUploader(folder_id="root_folder")
+    logs: list[str] = []
+
+    folder_id = uploader.get_or_create_folder(mock_service, "  galicare  ", log_callback=logs.append)
+
+    assert folder_id == "new_sub_2"
+    create_kwargs = mock_service.files().create.call_args.kwargs
+    assert create_kwargs["body"] == {
+        "name": "galicare",
+        "mimeType": FOLDER_MIMETYPE,
+        "parents": ["root_folder"],
+    }
+    assert create_kwargs["supportsAllDrives"] is True
+    assert any("created" in msg.lower() for msg in logs)
+
+
+def test_get_or_create_folder_escapes_special_characters() -> None:
+    mock_service = MagicMock()
+    mock_service.files().list().execute.return_value = {
+        "files": [{"id": "escaped_id", "name": r"Kid's \App"}]
+    }
+    uploader = GoogleDriveUploader(folder_id="root's_id")
+
+    folder_id = uploader.get_or_create_folder(mock_service, r"Kid's \App")
+
+    assert folder_id == "escaped_id"
+    list_kwargs = mock_service.files().list.call_args.kwargs
+    assert r"name = 'Kid\'s \\App'" in list_kwargs["q"]
+    assert r"'root\'s_id' in parents" in list_kwargs["q"]
+
+
+def test_get_or_create_folder_rejects_blank_name() -> None:
+    mock_service = MagicMock()
+    uploader = GoogleDriveUploader(folder_id="root_folder")
+    with pytest.raises(ValueError):
+        uploader.get_or_create_folder(mock_service, "   ")
+
+
+@patch("android_builder.core.uploader.service_account.Credentials.from_service_account_file")
+@patch("android_builder.core.uploader.build")
+def test_upload_apk_with_subfolder_uses_resolved_parent(mock_build, mock_creds, tmp_path: Path) -> None:
+    creds_file = tmp_path / "service_account.json"
+    creds_file.write_text('{"type": "service_account"}')
+
+    apk_file = tmp_path / "baby-care-v1.3.0.apk"
+    apk_file.write_bytes(b"mock apk content")
+
+    mock_service = MagicMock()
+    mock_build.return_value = mock_service
+    mock_service.files().list().execute.return_value = {"files": []}
+
+    mock_folder_create = MagicMock()
+    mock_folder_create.execute.return_value = {"id": "sub_created_42", "name": "Baby Care"}
+
+    mock_upload_request = MagicMock()
+    mock_upload_request.next_chunk.return_value = (
+        None,
+        {"id": "file_42", "webViewLink": "https://drive.google.com/file/d/42/view", "size": "16"},
+    )
+    mock_service.files().create.side_effect = [mock_folder_create, mock_upload_request]
+
+    uploader = GoogleDriveUploader(folder_id="folder_root", credentials_file=creds_file)
+    result = uploader.upload_apk(apk_path=apk_file, subfolder_name="Baby Care")
+
+    assert result.file_id == "file_42"
+    assert mock_service.files().create.call_count == 2
+    first_call_kwargs = mock_service.files().create.call_args_list[0].kwargs
+    second_call_kwargs = mock_service.files().create.call_args_list[1].kwargs
+    assert first_call_kwargs["body"] == {
+        "name": "Baby Care",
+        "mimeType": FOLDER_MIMETYPE,
+        "parents": ["folder_root"],
+    }
+    assert second_call_kwargs["body"]["parents"] == ["sub_created_42"]

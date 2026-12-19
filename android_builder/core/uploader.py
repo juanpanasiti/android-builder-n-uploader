@@ -17,6 +17,7 @@ DRIVE_SCOPES = [
     "https://www.googleapis.com/auth/drive",
 ]
 APK_MIMETYPE = "application/vnd.android.package-archive"
+FOLDER_MIMETYPE = "application/vnd.google-apps.folder"
 
 
 @dataclass
@@ -125,14 +126,71 @@ class GoogleDriveUploader:
         except Exception as e:
             return False, f"Google Drive connection test failed: {e}"
 
+    def get_or_create_folder(
+        self,
+        service,
+        folder_name: str,
+        parent_id: str | None = None,
+        log_callback: Callable[[str], None] | None = None,
+    ) -> str:
+        """Find an existing non-trashed subfolder by name inside parent_id, or create it if missing."""
+        clean_name = folder_name.strip()
+        if not clean_name:
+            raise ValueError("Folder name must not be empty.")
+
+        effective_parent = (parent_id or self.folder_id).strip()
+
+        def emit(msg: str) -> None:
+            if log_callback is not None:
+                log_callback(msg)
+
+        escaped_parent = effective_parent.replace("\\", "\\\\").replace("'", "\\'")
+        escaped_name = clean_name.replace("\\", "\\\\").replace("'", "\\'")
+        query = (
+            f"'{escaped_parent}' in parents "
+            f"and name = '{escaped_name}' "
+            f"and mimeType = '{FOLDER_MIMETYPE}' "
+            "and trashed = false"
+        )
+
+        result = service.files().list(
+            q=query,
+            fields="files(id, name)",
+            pageSize=10,
+            supportsAllDrives=True,
+            includeItemsFromAllDrives=True,
+            orderBy="createdTime",
+        ).execute()
+
+        files = result.get("files", [])
+        if files:
+            folder_id = files[0]["id"]
+            emit(f"Using existing Google Drive subfolder '{clean_name}' ({folder_id})")
+            return folder_id
+
+        folder_metadata = {
+            "name": clean_name,
+            "mimeType": FOLDER_MIMETYPE,
+            "parents": [effective_parent],
+        }
+        created = service.files().create(
+            body=folder_metadata,
+            fields="id, name",
+            supportsAllDrives=True,
+        ).execute()
+        folder_id = created["id"]
+        emit(f"Created Google Drive subfolder '{clean_name}' ({folder_id})")
+        return folder_id
+
     def upload_apk(
         self,
         apk_path: Path | str,
         target_name: str | None = None,
+        subfolder_name: str | None = None,
         progress_callback: Callable[[float], None] | None = None,
         log_callback: Callable[[str], None] | None = None,
     ) -> UploadResult:
-        """Upload APK to Google Drive folder with progress reporting."""
+        """Upload APK to Google Drive folder (optionally inside an app-named subfolder) with progress reporting."""
         path = Path(apk_path).expanduser().resolve()
         if not path.is_file():
             raise FileNotFoundError(f"APK file does not exist: {path}")
@@ -146,9 +204,20 @@ class GoogleDriveUploader:
         service, auth_type = self.get_drive_service(log_callback=log_callback)
         emit(f"Authenticating with Google Drive via {auth_type}...")
 
+        clean_subfolder = subfolder_name.strip() if subfolder_name else ""
+        if clean_subfolder:
+            target_folder_id = self.get_or_create_folder(
+                service,
+                clean_subfolder,
+                parent_id=self.folder_id,
+                log_callback=log_callback,
+            )
+        else:
+            target_folder_id = self.folder_id
+
         file_metadata = {
             "name": file_name,
-            "parents": [self.folder_id],
+            "parents": [target_folder_id],
         }
 
         # 5MB chunk size for resumable progress upload
@@ -159,7 +228,10 @@ class GoogleDriveUploader:
             chunksize=5 * 1024 * 1024,
         )
 
-        emit(f"Starting upload for '{file_name}' to folder ID '{self.folder_id}'...")
+        if clean_subfolder:
+            emit(f"Starting upload for '{file_name}' to subfolder '{clean_subfolder}' ({target_folder_id})...")
+        else:
+            emit(f"Starting upload for '{file_name}' to folder ID '{target_folder_id}'...")
         request = service.files().create(
             body=file_metadata,
             media_body=media,

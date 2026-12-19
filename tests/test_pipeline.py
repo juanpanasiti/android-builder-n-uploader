@@ -9,7 +9,9 @@ import pytest
 from android_builder.config.manager import ConfigManager
 from android_builder.config.models import AppConfig
 from android_builder.core.builder import BuildResult
-from android_builder.core.pipeline import BuildPipeline
+from android_builder.core.inspector import ProjectMetadata
+from android_builder.core.native_inspector import NativeVariantArtifact
+from android_builder.core.pipeline import BuildPipeline, NativeUploadRunner
 from android_builder.core.uploader import UploadResult
 
 
@@ -81,9 +83,82 @@ async def test_pipeline_full_success_flow(mock_upload, mock_build_run, tmp_path:
     assert result.renamed_apk_path.name == "baby-care-v1.3.0.apk"
     assert result.upload_result is not None
     assert result.upload_result.file_id == "gdrive_file_777"
+    assert mock_upload.call_args.kwargs["subfolder_name"] == "Baby Care"
     assert "validating" in statuses
     assert "inspecting" in statuses
     assert "building" in statuses
     assert "renaming" in statuses
     assert "uploading" in statuses
     assert "success" in statuses
+
+
+@pytest.mark.asyncio
+@patch("android_builder.core.pipeline.ProjectInspector.inspect")
+@patch("android_builder.core.pipeline.EasBuildRunner.run")
+@patch("android_builder.core.pipeline.GoogleDriveUploader.upload_apk")
+async def test_pipeline_falls_back_to_slug_when_name_blank(
+    mock_upload, mock_build_run, mock_inspect, tmp_path: Path
+) -> None:
+    config_dir = tmp_path / "config"
+    cm = ConfigManager(config_dir)
+    cm.ensure_config_dir()
+    cm.credentials_file.write_text('{"type": "service_account"}')
+    cm.save_config(AppConfig(drive_folder_id="drive_folder_123"))
+
+    project_dir = tmp_path / "my_project"
+    project_dir.mkdir()
+    mock_inspect.return_value = ProjectMetadata(
+        name="   ",
+        slug="baby-care",
+        version="1.0.0",
+        project_dir=project_dir,
+    )
+
+    async def mock_run_impl(log_callback=None):
+        (project_dir / "build_output.apk").write_bytes(b"apk binary data")
+        return BuildResult(success=True, exit_code=0, command=["mock", "eas"])
+
+    mock_build_run.side_effect = mock_run_impl
+    mock_upload.return_value = UploadResult(file_id="id_1", file_name="baby-care-v1.0.0.apk")
+
+    pipeline = BuildPipeline(project_dir=project_dir, config_manager=cm)
+    result = await pipeline.execute()
+
+    assert result.success is True
+    assert mock_upload.call_args.kwargs["subfolder_name"] == "baby-care"
+
+
+@pytest.mark.asyncio
+@patch("android_builder.core.pipeline.GoogleDriveUploader.upload_apk")
+async def test_native_upload_runner_forwards_app_name_as_subfolder(mock_upload, tmp_path: Path) -> None:
+    config_dir = tmp_path / "config"
+    cm = ConfigManager(config_dir)
+    cm.ensure_config_dir()
+    cm.credentials_file.write_text('{"type": "service_account"}')
+    cm.save_config(AppConfig(drive_folder_id="native_root_folder"))
+
+    apk_file = tmp_path / "app-debug.apk"
+    apk_file.write_bytes(b"native apk data")
+
+    artifact = NativeVariantArtifact(
+        variant_name="debug",
+        version_name="0.8.1",
+        application_id="com.giosoft.galicare",
+        app_name="galicare",
+        output_file="app-debug.apk",
+        apk_path=apk_file,
+        target_drive_name="galicare-v0.8.1-debug.apk",
+        is_signed=True,
+    )
+
+    mock_upload.return_value = UploadResult(
+        file_id="native_file_1",
+        file_name="galicare-v0.8.1-debug.apk",
+    )
+
+    runner = NativeUploadRunner(config_manager=cm)
+    result = await runner.upload(artifact)
+
+    assert result.success is True
+    assert mock_upload.call_args.kwargs["target_name"] == "galicare-v0.8.1-debug.apk"
+    assert mock_upload.call_args.kwargs["subfolder_name"] == "galicare"

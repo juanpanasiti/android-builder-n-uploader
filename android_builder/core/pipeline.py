@@ -184,11 +184,15 @@ class BuildPipeline:
                 oauth_token_file=self.config_manager.oauth_token_file,
             )
 
+            subfolder_name = metadata.name.strip() or metadata.slug
+            emit_log(f"Drive Subfolder:   {subfolder_name}")
+
             try:
                 # Run blocking upload in thread pool to preserve async responsiveness
                 upload_result = await asyncio.to_thread(
                     uploader.upload_apk,
                     apk_path=renamed_apk,
+                    subfolder_name=subfolder_name,
                     progress_callback=progress_callback,
                     log_callback=emit_log,
                 )
@@ -325,7 +329,10 @@ class NativeUploadRunner:
             emit_log(f"Variant:           {artifact.variant_name}")
             emit_log(f"Version:           {artifact.version_name}")
             emit_log(f"Local Source File: {artifact.apk_path}")
+            subfolder_name = artifact.app_name
             emit_log(f"Drive Target Name: {target_drive_name}")
+            if subfolder_name:
+                emit_log(f"Drive Subfolder:   {subfolder_name}")
 
             uploader = GoogleDriveUploader(
                 folder_id=effective_folder_id,
@@ -338,6 +345,7 @@ class NativeUploadRunner:
                 uploader.upload_apk,
                 apk_path=artifact.apk_path,
                 target_name=target_drive_name,
+                subfolder_name=subfolder_name,
                 progress_callback=progress_callback,
                 log_callback=emit_log,
             )

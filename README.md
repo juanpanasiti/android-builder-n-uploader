@@ -19,7 +19,7 @@ Provides both a powerful terminal CLI (`android-builder` / `ab`) and a desktop N
 - **Per-Project Status & Adaptive Controls**: Real-time project card indicators and action buttons (Expo: `Build & Upload`, Native Android: `Subir Debug`, `Subir Release`).
 - **GUI Project Organization**: Pin favorite Expo or native Android projects to the top, reorder items within favorite/non-favorite groups (`↑` / `↓`), and hide inactive projects with a `"Ver ocultos"` toggle (active queued/building/uploading projects stay visible until finished).
 - **Clean Subprocess Cancellation**: Cancel queued or running builds safely, terminating the entire EAS/Node/Gradle process group without leaving orphaned background processes.
-- **Google Drive Upload**: Headless upload to your target Google Drive folder using OAuth 2.0 or Google Cloud Service Accounts.
+- **Google Drive Upload**: Headless upload to an automatically resolved or created per-app subfolder inside your target Google Drive folder using OAuth 2.0 or Google Cloud Service Accounts.
 - **Unified Dual Interface**:
   - **CLI**: Run `android-builder build` (or alias `ab`) directly in any project root.
   - **NiceGUI Desktop UI**: Run `android-builder gui` to manage multiple projects, queue builds, upload native APKs, and stream live build logs.
