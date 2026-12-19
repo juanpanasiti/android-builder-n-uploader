@@ -1,10 +1,12 @@
 """NiceGUI desktop management interface for Android Builder."""
 
 import asyncio
+from dataclasses import dataclass
 from datetime import datetime
 import os
 from pathlib import Path
 import sys
+from typing import Callable, Literal
 
 # Ensure system PyGObject / GTK / WebKit bindings are discoverable on Linux
 if sys.platform.startswith("linux"):
@@ -32,7 +34,7 @@ from nicegui import app, ui
 
 from android_builder import __version__
 from android_builder.config.manager import ConfigManager
-from android_builder.config.models import ProjectEntry
+from android_builder.config.models import AppConfig, ProjectEntry, ProjectPreferences
 from android_builder.core.desktop import install_desktop_entry
 from android_builder.core.inspector import ProjectInspector
 from android_builder.core.native_inspector import (
@@ -44,6 +46,81 @@ from android_builder.core.pipeline import NativeUploadRunner, PipelineResult
 from android_builder.core.queue import BuildQueueManager, ProjectState
 
 
+@dataclass
+class UnifiedProjectItem:
+    """Unified wrapper for Expo and native Android projects in the GUI list."""
+
+    kind: Literal["expo", "native"]
+    norm_path: str
+    display_name: str
+    pref: ProjectPreferences
+    is_busy: bool
+    expo_project: ProjectEntry | None = None
+    native_project: NativeProjectMetadata | None = None
+
+
+def build_unified_project_list(
+    config: AppConfig,
+    native_projects: list[NativeProjectMetadata],
+    is_busy_fn: Callable[[str], bool],
+) -> list[UnifiedProjectItem]:
+    """Merge Expo and native projects and sort by (not favorite, order, display_name)."""
+    items: list[UnifiedProjectItem] = []
+
+    for proj in config.projects:
+        norm_path = ConfigManager._normalize_project_path(proj.path)
+        pref = config.project_preferences.get(norm_path, ProjectPreferences())
+        display_name = proj.name or proj.slug or Path(proj.path).name
+        items.append(
+            UnifiedProjectItem(
+                kind="expo",
+                norm_path=norm_path,
+                display_name=display_name,
+                pref=pref,
+                is_busy=is_busy_fn(norm_path),
+                expo_project=proj,
+            )
+        )
+
+    for native_proj in native_projects:
+        norm_path = ConfigManager._normalize_project_path(native_proj.project_dir)
+        pref = config.project_preferences.get(norm_path, ProjectPreferences())
+        items.append(
+            UnifiedProjectItem(
+                kind="native",
+                norm_path=norm_path,
+                display_name=native_proj.name,
+                pref=pref,
+                is_busy=is_busy_fn(norm_path),
+                native_project=native_proj,
+            )
+        )
+
+    items.sort(
+        key=lambda item: (
+            not item.pref.favorite,
+            item.pref.order if item.pref.order is not None else sys.maxsize,
+            item.display_name.lower(),
+        )
+    )
+    return items
+
+
+def filter_visible_projects(
+    items: list[UnifiedProjectItem],
+    show_hidden: bool,
+) -> tuple[list[UnifiedProjectItem], int]:
+    """Filter projects for display, keeping hidden projects visible when active or toggled."""
+    hidden_count = sum(1 for item in items if item.pref.hidden)
+    visible = [item for item in items if not item.pref.hidden or show_hidden or item.is_busy]
+    return visible, hidden_count
+
+
+def get_group_paths(visible_items: list[UnifiedProjectItem], favorite: bool) -> list[str]:
+    """Return ordered normalized paths for either the favorite or non-favorite group."""
+    return [item.norm_path for item in visible_items if item.pref.favorite == favorite]
+
+
 class GuiState:
     """Manages reactive state for the GUI."""
 
@@ -52,6 +129,7 @@ class GuiState:
         self.queue_manager = BuildQueueManager(self.config_manager)
         self.current_project_path: str = ""
         self.current_status: str = "Idle"
+        self.show_hidden: bool = False
         self.log_widget: ui.log | None = None
         self.progress_widget: ui.linear_progress | None = None
         self.status_badge: ui.badge | None = None
@@ -77,6 +155,28 @@ def create_ui() -> None:
                 ui.label(f"v{__version__} • Automated EAS Builds & Drive Upload").classes("text-xs text-slate-400")
 
         with ui.row().classes("items-center gap-2"):
+            initial_full_width = state.config_manager.load_config().gui_full_width
+
+            def apply_container_width(full_width: bool) -> None:
+                if full_width:
+                    main_container.classes(remove="max-w-6xl")
+                else:
+                    main_container.classes(add="max-w-6xl")
+
+            def toggle_width(e) -> None:
+                full_width = bool(e.value)
+                apply_container_width(full_width)
+                cfg = state.config_manager.load_config()
+                cfg.gui_full_width = full_width
+                state.config_manager.save_config(cfg)
+
+            width_switch = (
+                ui.switch("Ancho variable", value=initial_full_width, on_change=toggle_width)
+                .props("dense color=indigo")
+                .classes("text-sm text-slate-300 mr-2")
+            )
+            width_switch.tooltip("Alternar entre ancho fijo (centrado) y ancho variable (completo)")
+
             def on_install_desktop() -> None:
                 res = install_desktop_entry()
                 ui.notify(f"Desktop launcher installed to {res['desktop_file']}", type="positive")
@@ -98,7 +198,9 @@ def create_ui() -> None:
             ).props("flat color=slate")
 
     # Main Container
-    with ui.column().classes("w-full max-w-6xl mx-auto p-6 gap-6"):
+    with ui.column().classes("w-full max-w-6xl mx-auto p-6 gap-6") as main_container:
+        if initial_full_width:
+            main_container.classes(remove="max-w-6xl")
 
         # Add Project Bar
         with ui.card().classes("w-full bg-slate-800/80 border border-slate-700/80 p-4 rounded-xl shadow-lg"):
@@ -145,7 +247,13 @@ def create_ui() -> None:
                 queue_count = len(state.queue_manager.queue)
                 if queue_count > 0:
                     ui.badge(f"{queue_count} in queue", color="amber-700").classes("text-xs")
-            ui.button(icon="refresh", on_click=lambda: refresh_projects()).props("flat dense round")
+            with ui.row().classes("items-center gap-3"):
+                def toggle_show_hidden(e) -> None:
+                    state.show_hidden = bool(e.value)
+                    refresh_projects()
+
+                show_hidden_switch = ui.switch("Ver ocultos", value=state.show_hidden, on_change=toggle_show_hidden).props("dense color=indigo").classes("text-sm text-slate-300")
+                ui.button(icon="refresh", on_click=lambda: refresh_projects()).props("flat dense round")
 
         projects_container = ui.column().classes("w-full gap-4")
 
@@ -246,12 +354,59 @@ def create_ui() -> None:
             else:
                 ui.notify(f"Upload failed: {result.error_message}", type="negative")
 
-    def render_native_project_card(native_proj: NativeProjectMetadata) -> None:
+    def render_org_controls(item: UnifiedProjectItem, group_paths: list[str]) -> None:
+        """Render favorite, group-scoped reorder, and hide/unhide buttons for a project card."""
+        idx = group_paths.index(item.norm_path) if item.norm_path in group_paths else -1
+
+        def toggle_favorite(i: UnifiedProjectItem = item) -> None:
+            state.config_manager.set_project_favorite(i.norm_path, not i.pref.favorite)
+            refresh_projects()
+
+        def move_up(i: UnifiedProjectItem = item, paths: list[str] = group_paths) -> None:
+            if state.config_manager.reorder_project_group(paths, i.norm_path, -1):
+                refresh_projects()
+
+        def move_down(i: UnifiedProjectItem = item, paths: list[str] = group_paths) -> None:
+            if state.config_manager.reorder_project_group(paths, i.norm_path, 1):
+                refresh_projects()
+
+        def toggle_hidden(i: UnifiedProjectItem = item) -> None:
+            state.config_manager.set_project_hidden(i.norm_path, not i.pref.hidden)
+            refresh_projects()
+
+        fav_icon = "star" if item.pref.favorite else "star_border"
+        fav_color = "amber" if item.pref.favorite else "grey"
+        ui.button(icon=fav_icon, on_click=toggle_favorite).props(f"flat dense round color={fav_color}").tooltip(
+            "Quitar de favoritos" if item.pref.favorite else "Marcar como favorito"
+        )
+
+        up_btn = ui.button(icon="arrow_upward", on_click=move_up).props("flat dense round color=grey").tooltip("Subir")
+        if idx <= 0:
+            up_btn.disable()
+
+        down_btn = ui.button(icon="arrow_downward", on_click=move_down).props("flat dense round color=grey").tooltip("Bajar")
+        if idx < 0 or idx >= len(group_paths) - 1:
+            down_btn.disable()
+
+        hide_icon = "visibility" if item.pref.hidden else "visibility_off"
+        ui.button(icon=hide_icon, on_click=toggle_hidden).props("flat dense round color=grey").tooltip(
+            "Mostrar proyecto" if item.pref.hidden else "Ocultar proyecto"
+        )
+
+    def render_native_project_card(
+        native_proj: NativeProjectMetadata,
+        item: UnifiedProjectItem,
+        group_paths: list[str],
+    ) -> None:
         """Render card for a pure native Android project."""
+        card_classes = (
+            "w-full bg-slate-800 border border-slate-700 p-4 rounded-xl flex flex-row items-center justify-between shadow-md hover:border-slate-600 transition-colors"
+        )
+        if item.pref.hidden:
+            card_classes += " opacity-60 border-dashed"
+
         with projects_container:
-            with ui.card().classes(
-                "w-full bg-slate-800 border border-slate-700 p-4 rounded-xl flex flex-row items-center justify-between shadow-md hover:border-slate-600 transition-colors"
-            ):
+            with ui.card().classes(card_classes):
                 with ui.row().classes("items-center gap-4 flex-grow"):
                     # App Icon or fallback Avatar
                     if native_proj.icon_data_uri:
@@ -267,6 +422,8 @@ def create_ui() -> None:
                         with ui.row().classes("items-center gap-2"):
                             ui.label(native_proj.name).classes("font-bold text-slate-100 text-base")
                             ui.badge("Android Native", color="teal-700").classes("text-xs font-semibold")
+                            if item.pref.hidden:
+                                ui.badge("Oculto", color="slate-600").classes("text-xs")
 
                         ui.label(str(native_proj.project_dir)).classes("text-xs text-slate-400 font-mono")
                         if native_proj.variants:
@@ -277,6 +434,7 @@ def create_ui() -> None:
                             ui.label(f"Detected APKs: {variant_summary}").classes("text-xs text-slate-400")
 
                 with ui.row().classes("items-center gap-2"):
+                    render_org_controls(item, group_paths)
                     if native_proj.variants:
                         for variant in native_proj.variants:
                             if variant.is_signed:
@@ -295,7 +453,7 @@ def create_ui() -> None:
                         ui.badge("Sin APK generado en app/", color="slate-700").classes("text-xs px-2 py-1")
 
     def refresh_projects() -> None:
-        """Rerender project cards."""
+        """Rerender unified, sorted, and filtered project cards."""
         projects_container.clear()
         config = state.config_manager.load_config()
 
@@ -303,7 +461,12 @@ def create_ui() -> None:
         if config.android_projects_dir.strip():
             native_projects = NativeProjectInspector.scan_directory(config.android_projects_dir)
 
-        if not config.projects and not native_projects:
+        all_items = build_unified_project_list(config, native_projects, state.queue_manager.is_busy)
+        visible_items, hidden_count = filter_visible_projects(all_items, state.show_hidden)
+
+        show_hidden_switch.text = f"Ver ocultos ({hidden_count})" if hidden_count > 0 else "Ver ocultos"
+
+        if not all_items:
             with projects_container:
                 with ui.card().classes("w-full p-8 text-center bg-slate-800/40 border border-slate-700/50 rounded-xl"):
                     ui.icon("inventory_2", size="3rem").classes("text-slate-600 mx-auto mb-2")
@@ -311,13 +474,29 @@ def create_ui() -> None:
                     ui.label("Add an Expo project path above, or configure the Native Android Projects directory in Global Settings.").classes("text-slate-500 text-xs")
             return
 
-        for proj in config.projects:
-            render_project_card(proj)
+        if not visible_items:
+            with projects_container:
+                with ui.card().classes("w-full p-8 text-center bg-slate-800/40 border border-slate-700/50 rounded-xl"):
+                    ui.icon("visibility_off", size="3rem").classes("text-slate-600 mx-auto mb-2")
+                    ui.label("All projects are hidden.").classes("text-slate-400 text-sm")
+                    ui.label("Enable 'Ver ocultos' above to view or unhide them.").classes("text-slate-500 text-xs")
+            return
 
-        for native_proj in native_projects:
-            render_native_project_card(native_proj)
+        fav_paths = get_group_paths(visible_items, favorite=True)
+        normal_paths = get_group_paths(visible_items, favorite=False)
 
-    def render_project_card(proj: ProjectEntry) -> None:
+        for item in visible_items:
+            group_paths = fav_paths if item.pref.favorite else normal_paths
+            if item.kind == "expo" and item.expo_project is not None:
+                render_project_card(item.expo_project, item, group_paths)
+            elif item.kind == "native" and item.native_project is not None:
+                render_native_project_card(item.native_project, item, group_paths)
+
+    def render_project_card(
+        proj: ProjectEntry,
+        item: UnifiedProjectItem,
+        group_paths: list[str],
+    ) -> None:
         """Render an individual project card with app icon, reactive status, and adaptive controls."""
         norm_path = state.queue_manager.normalize_path(proj.path)
         proj_state = state.queue_manager.get_state(norm_path)
@@ -327,8 +506,12 @@ def create_ui() -> None:
         inspector = ProjectInspector(proj.path)
         icon_data_uri = inspector.get_icon_data_uri()
 
+        card_classes = "w-full bg-slate-800 border border-slate-700 p-4 rounded-xl flex flex-row items-center justify-between shadow-md hover:border-slate-600 transition-colors"
+        if item.pref.hidden:
+            card_classes += " opacity-60 border-dashed"
+
         with projects_container:
-            with ui.card().classes("w-full bg-slate-800 border border-slate-700 p-4 rounded-xl flex flex-row items-center justify-between shadow-md hover:border-slate-600 transition-colors"):
+            with ui.card().classes(card_classes):
                 with ui.row().classes("items-center gap-4 flex-grow"):
                     # App Icon or fallback Avatar
                     if icon_data_uri:
@@ -341,6 +524,8 @@ def create_ui() -> None:
                             ui.label(proj.name or proj.slug or Path(proj.path).name).classes("font-bold text-slate-100 text-base")
                             if proj.slug:
                                 ui.badge(proj.slug, color="slate-700").classes("text-xs")
+                            if item.pref.hidden:
+                                ui.badge("Oculto", color="slate-600").classes("text-xs")
 
                             # Per-project status badge
                             if proj_state == ProjectState.QUEUED:
@@ -361,6 +546,7 @@ def create_ui() -> None:
                             ui.label(f"Last built: {proj.last_build[:19].replace('T', ' ')}").classes("text-xs text-slate-500")
 
                 with ui.row().classes("items-center gap-2"):
+                    render_org_controls(item, group_paths)
                     # Adaptive Action Buttons
                     if proj_state == ProjectState.QUEUED:
                         def cancel_queue_action(p=proj) -> None:

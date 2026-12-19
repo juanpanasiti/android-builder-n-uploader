@@ -5,7 +5,7 @@ from pathlib import Path
 import tomllib
 import tomli_w
 
-from android_builder.config.models import AppConfig, ProjectEntry
+from android_builder.config.models import AppConfig, ProjectEntry, ProjectPreferences
 
 DEFAULT_CONFIG_DIR = Path.home() / ".android-builder"
 CONFIG_FILENAME = "config.toml"
@@ -111,6 +111,71 @@ class ConfigManager:
             self.save_config(config)
             return True
         return False
+
+    @staticmethod
+    def _normalize_project_path(path: str | Path) -> str:
+        """Return a canonical resolved string path for preference keys."""
+        return str(Path(path).expanduser().resolve())
+
+    def get_project_preferences(self, path: str | Path) -> ProjectPreferences:
+        """Return organization preferences for a project path."""
+        norm_path = self._normalize_project_path(path)
+        config = self.load_config()
+        return config.project_preferences.get(norm_path, ProjectPreferences())
+
+    def set_project_favorite(self, path: str | Path, favorite: bool) -> ProjectPreferences:
+        """Mark or unmark a project as favorite and persist to configuration."""
+        norm_path = self._normalize_project_path(path)
+        config = self.load_config()
+        pref = config.project_preferences.get(norm_path, ProjectPreferences())
+        if pref.favorite != favorite:
+            pref.favorite = favorite
+            # Reset order so the moved project does not collide with indices in its new group.
+            pref.order = None
+        config.project_preferences[norm_path] = pref
+        self.save_config(config)
+        return pref
+
+    def set_project_hidden(self, path: str | Path, hidden: bool) -> ProjectPreferences:
+        """Hide or unhide a project and persist to configuration."""
+        norm_path = self._normalize_project_path(path)
+        config = self.load_config()
+        pref = config.project_preferences.get(norm_path, ProjectPreferences())
+        pref.hidden = hidden
+        config.project_preferences[norm_path] = pref
+        self.save_config(config)
+        return pref
+
+    def reorder_project_group(
+        self,
+        ordered_paths: list[str | Path],
+        path: str | Path,
+        direction: int,
+    ) -> bool:
+        """Move a project up (-1) or down (+1) within its group and normalize group order indices."""
+        if direction not in (-1, 1):
+            return False
+
+        norm_paths = [self._normalize_project_path(p) for p in ordered_paths]
+        target = self._normalize_project_path(path)
+        if target not in norm_paths:
+            return False
+
+        idx = norm_paths.index(target)
+        swap_idx = idx + direction
+        if swap_idx < 0 or swap_idx >= len(norm_paths):
+            return False
+
+        norm_paths[idx], norm_paths[swap_idx] = norm_paths[swap_idx], norm_paths[idx]
+
+        config = self.load_config()
+        for order_idx, p in enumerate(norm_paths):
+            pref = config.project_preferences.get(p, ProjectPreferences())
+            pref.order = order_idx
+            config.project_preferences[p] = pref
+
+        self.save_config(config)
+        return True
 
     def set_android_projects_dir(self, directory: str | Path) -> None:
         """Set or update the native Android projects root directory."""

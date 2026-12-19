@@ -17,6 +17,7 @@ Provides both a powerful terminal CLI (`android-builder` / `ab`) and a desktop N
   - Native Android: Extracts launcher icons from `app/src/main/res/mipmap-xxxhdpi/ic_launcher.webp` (with multi-density fallbacks) and renders them in the UI.
 - **Sequential Build Queue (FIFO)**: Queue multiple projects with a safe concurrency limit of 1 to prevent CPU and RAM exhaustion.
 - **Per-Project Status & Adaptive Controls**: Real-time project card indicators and action buttons (Expo: `Build & Upload`, Native Android: `Subir Debug`, `Subir Release`).
+- **GUI Project Organization**: Pin favorite Expo or native Android projects to the top, reorder items within favorite/non-favorite groups (`↑` / `↓`), and hide inactive projects with a `"Ver ocultos"` toggle (active queued/building/uploading projects stay visible until finished).
 - **Clean Subprocess Cancellation**: Cancel queued or running builds safely, terminating the entire EAS/Node/Gradle process group without leaving orphaned background processes.
 - **Google Drive Upload**: Headless upload to your target Google Drive folder using OAuth 2.0 or Google Cloud Service Accounts.
 - **Unified Dual Interface**:
